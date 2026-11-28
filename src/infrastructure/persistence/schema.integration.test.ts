@@ -283,6 +283,53 @@ describe('financial schema migration', () => {
     await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
   });
 
+  test('rejects a ledger appended to an already committed LOSS', async () => {
+    const transactionId = randomUUID();
+    await db.query('BEGIN');
+    await db.query(`INSERT INTO ${table('wager_transactions')}
+      (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+       player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+       status, result_balance_cents, processed_at)
+      VALUES ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+       'LOSS', 0, 'BRL', 'PROCESSED', 10000, now())`,
+    [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64), fundedPlayerId, fundedWalletId]);
+    await db.query('COMMIT');
+
+    await db.query('BEGIN');
+    await db.query(`UPDATE ${table('wallets')}
+      SET balance_cents = 10100, version = 2 WHERE id = $1`, [fundedWalletId]);
+    await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+      (id, wallet_id, transaction_id, wallet_version, currency, direction,
+       amount_cents, balance_before_cents, balance_after_cents)
+      VALUES ($1, $2, $3, 2, 'BRL', 'CREDIT', 100, 10000, 10100)`,
+    [randomUUID(), fundedWalletId, transactionId]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('rejects an OPENING added after a zero wallet was committed', async () => {
+    const newWalletId = randomUUID();
+    const newPlayerId = randomUUID();
+    const openingTransactionId = randomUUID();
+    await db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', 0, 1)`, [newWalletId, newPlayerId]);
+
+    await db.query('BEGIN');
+    await db.query(`UPDATE ${table('wallets')}
+      SET balance_cents = 100, version = 2 WHERE id = $1`, [newWalletId]);
+    await db.query(`INSERT INTO ${table('wager_transactions')}
+      (id, player_id, wallet_id, kind, amount_cents, currency,
+       status, result_balance_cents, processed_at)
+      VALUES ($1, $2, $3, 'OPENING', 100, 'BRL', 'PROCESSED', 100, now())`,
+    [openingTransactionId, newPlayerId, newWalletId]);
+    await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+      (id, wallet_id, transaction_id, wallet_version, currency, direction,
+       amount_cents, balance_before_cents, balance_after_cents)
+      VALUES ($1, $2, $3, 2, 'BRL', 'CREDIT', 100, 0, 100)`,
+    [randomUUID(), newWalletId, openingTransactionId]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+  });
+
   test('rejects a processed transaction whose currency differs from its wallet', async () => {
     await db.query('BEGIN');
     await db.query(`INSERT INTO ${table('wager_transactions')}
