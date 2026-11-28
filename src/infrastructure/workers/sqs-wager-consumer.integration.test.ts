@@ -10,6 +10,7 @@ import {
 } from '@aws-sdk/client-sqs';
 import { Client } from 'pg';
 import { ProcessWager } from '../../application/process-wager';
+import { MetricsRegistry } from '../observability/metrics-registry';
 import { SqsWagerConsumer } from './sqs-wager-consumer';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
@@ -39,6 +40,7 @@ const previous = {
   pending: process.env.PENDING_WORKER_ENABLED,
   heartbeat: process.env.SQS_VISIBILITY_HEARTBEAT_MS,
   log: process.env.LOG_ENABLED,
+  retryBase: process.env.SQS_RETRY_BASE_SECONDS,
 };
 let admin: Client;
 let db: Client;
@@ -77,7 +79,7 @@ beforeAll(async () => {
     Attributes: {
       FifoQueue: 'true', VisibilityTimeout: '2',
       RedrivePolicy: JSON.stringify({
-        deadLetterTargetArn: arn.Attributes!.QueueArn, maxReceiveCount: 3,
+        deadLetterTargetArn: arn.Attributes!.QueueArn, maxReceiveCount: 5,
       }),
     },
   }));
@@ -122,6 +124,7 @@ afterAll(async () => {
     PENDING_WORKER_ENABLED: previous.pending,
     SQS_VISIBILITY_HEARTBEAT_MS: previous.heartbeat,
     LOG_ENABLED: previous.log,
+    SQS_RETRY_BASE_SECONDS: previous.retryBase,
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -244,6 +247,45 @@ describe('SQS wager consumer with MiniStack', () => {
     expect(result.rows[0]?.count).toBe('1');
   });
 
+  test('a killed worker after commit and before ack redelivers without a second debit', async () => {
+    const messageId = randomUUID();
+    await send(envelope(messageId, '1.00'));
+    const child = Bun.spawn(['bun', 'src/infrastructure/processes/commit-before-ack.worker.ts'], {
+      env: {
+        ...process.env,
+        DATABASE_URL: testUrl.toString(),
+        SQS_INPUT_QUEUE_NAME: inputName,
+        SQS_DLQ_QUEUE_NAME: dlqName,
+        SQS_CONSUMER_ENABLED: '0',
+        OUTBOX_PUBLISHER_ENABLED: '0',
+        PENDING_WORKER_ENABLED: '0',
+        LOG_ENABLED: '0',
+      },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    try {
+      const output = await Promise.race([
+        child.stdout.getReader().read().then((chunk) => new TextDecoder().decode(chunk.value)),
+        Bun.sleep(5_000).then(() => { throw new Error('Worker did not reach the ack boundary'); }),
+      ]);
+      expect(output).toContain('COMMITTED_BEFORE_ACK');
+      const committed = await db.query<{ count: string }>(
+        'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
+      expect(committed.rows[0]?.count).toBe('1');
+      expect(child.exitCode).toBeNull();
+    } finally {
+      child.kill('SIGKILL');
+      await child.exited;
+    }
+    await Bun.sleep(2_100);
+    expect(await consumer.consumeOnce(0)).toBe(1);
+    const result = await db.query<{ count: string }>(`
+      select count(*)::text from wallet_ledger_entries l
+      join wager_transactions t on t.id = l.transaction_id
+      where t.external_transaction_id = $1`, [`sqs-${messageId}`]);
+    expect(result.rows[0]?.count).toBe('1');
+  }, 10_000);
+
   test('extends visibility while a database lock delays settlement', async () => {
     const messageId = randomUUID();
     await send(envelope(messageId, '1.00'));
@@ -274,5 +316,47 @@ describe('SQS wager consumer with MiniStack', () => {
     expect(body).toContain('jungle_wager_processing_seconds_count');
     expect(body).not.toContain('broken-json');
     expect(body).not.toContain(walletId);
+  });
+
+  test('transient PostgreSQL failure is redelivered and reaches native DLQ after five receives', async () => {
+    const messageId = randomUUID();
+    const originalDatabase = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgresql://jungle:jungle@127.0.0.1:1/jungle';
+    process.env.SQS_RETRY_BASE_SECONDS = '0';
+    let brokenApp: INestApplication | undefined;
+    try {
+      const { AppModule } = await import('../../app.module');
+      brokenApp = await NestFactory.create(AppModule, { logger: false });
+      await brokenApp.init();
+    } finally {
+      process.env.DATABASE_URL = originalDatabase;
+      delete process.env.SQS_RETRY_BASE_SECONDS;
+    }
+    try {
+      const brokenConsumer = brokenApp!.get(SqsWagerConsumer);
+      await send(envelope(messageId, '1.00'));
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect(await brokenConsumer.consumeOnce(0)).toBe(0);
+      }
+      expect(brokenApp!.get(MetricsRegistry).lines()).toContain('jungle_sqs_retries_total 5');
+      let moved = false;
+      for (let attempt = 0; attempt < 10 && !moved; attempt += 1) {
+        await brokenConsumer.consumeOnce(0);
+        const batch = await sqs.send(new ReceiveMessageCommand({
+          QueueUrl: dlqUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0,
+        }));
+        moved = (batch.Messages ?? []).some((message) => {
+          try { return JSON.parse(message.Body ?? '{}').messageId === messageId; }
+          catch { return false; }
+        });
+        if (!moved) await Bun.sleep(50);
+      }
+      expect(moved).toBe(true);
+      const row = await db.query<{ count: string }>(
+        'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
+      expect(row.rows[0]?.count).toBe('0');
+    } finally {
+      if (brokenApp) await brokenApp.close();
+    }
   });
 });

@@ -100,6 +100,11 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
     return Number.isSafeInteger(configured)
       ? Math.max(50, Math.min(configured, 30_000)) : 20_000;
   })();
+  private readonly retryBaseSeconds = (() => {
+    const configured = Number(process.env.SQS_RETRY_BASE_SECONDS ?? '2');
+    return Number.isSafeInteger(configured) && configured >= 0 && configured <= 30
+      ? configured : 2;
+  })();
   private readonly sqs = new SQSClient({
     region: process.env.AWS_REGION ?? 'us-east-1',
     endpoint: process.env.SQS_ENDPOINT ?? 'http://localhost:4566',
@@ -188,7 +193,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         walletId: parsed?.payload.walletId,
         errorName: error instanceof Error ? error.name : 'UnknownError',
       });
-      const delay = Math.min(2 ** Math.min(receiveCount, 6), 60);
+      const delay = Math.min(this.retryBaseSeconds * 2 ** Math.min(receiveCount - 1, 6), 60);
       try {
         await this.sqs.send(new ChangeMessageVisibilityCommand({
           QueueUrl: inputUrl, ReceiptHandle: message.ReceiptHandle,

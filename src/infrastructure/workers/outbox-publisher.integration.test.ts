@@ -4,7 +4,7 @@ import { Migrator } from '@mikro-orm/migrations';
 import { MikroORM as CoreMikroORM } from '@mikro-orm/core';
 import { MikroORM } from '@mikro-orm/postgresql';
 import {
-  CreateQueueCommand, DeleteQueueCommand, ReceiveMessageCommand, SQSClient,
+  CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, ReceiveMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { Client } from 'pg';
 import { OutboxPublisher } from './outbox-publisher';
@@ -77,10 +77,10 @@ afterAll(async () => {
   }
 });
 
-async function enqueue(eventId = randomUUID()): Promise<string> {
+async function enqueue(eventId = randomUUID(), aggregateId = randomUUID()): Promise<string> {
   const payload = {
     eventId, eventType: 'WagerTransactionProcessed', version: 1,
-    aggregateId: randomUUID(), correlationId: randomUUID(),
+    aggregateId, correlationId: randomUUID(),
     occurredAt: new Date().toISOString(), data: { transactionId: randomUUID() },
   };
   await db.query(`insert into outbox_messages
@@ -141,6 +141,41 @@ describe('outbox publisher with real SQS', () => {
     expect(row.rows[0]!.next_attempt_at.getTime()).toBeGreaterThan(Date.now());
     await db.query('update outbox_messages set next_attempt_at = now() where id = $1', [id]);
     expect(await first.publishDueOnce()).toBe(1);
+  });
+
+  test('a later event waits while an earlier event for the same wallet is claimed', async () => {
+    const aggregateId = randomUUID();
+    const firstId = await enqueue(randomUUID(), aggregateId);
+    const secondId = await enqueue(randomUUID(), aggregateId);
+    await db.query(`update outbox_messages
+      set claim_token = $2, claimed_until = now() + interval '30 seconds'
+      where id = $1`, [firstId, randomUUID()]);
+    expect(await second.publishDueOnce()).toBe(0);
+    await db.query(`update outbox_messages
+      set claimed_until = now() - interval '1 second' where id = $1`, [firstId]);
+    expect(await first.publishDueOnce()).toBe(2);
+    const rows = await db.query<{ id: string; published_at: Date | null }>(`
+      select id, published_at from outbox_messages where id in ($1, $2)`,
+    [firstId, secondId]);
+    expect(rows.rows.every((row) => row.published_at !== null)).toBe(true);
+    const observed: string[] = [];
+    for (let attempt = 0; attempt < 5 && observed.length < 2; attempt += 1) {
+      const batch = await sqs.send(new ReceiveMessageCommand({
+        QueueUrl: queueUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 1,
+      }));
+      for (const message of batch.Messages ?? []) {
+        const event = JSON.parse(message.Body ?? '{}') as {
+          aggregateId?: string; eventId?: string;
+        };
+        if (event.aggregateId === aggregateId && event.eventId) observed.push(event.eventId);
+        if (message.ReceiptHandle) {
+          await sqs.send(new DeleteMessageCommand({
+            QueueUrl: queueUrl, ReceiptHandle: message.ReceiptHandle,
+          }));
+        }
+      }
+    }
+    expect(observed).toEqual([firstId, secondId]);
   });
 
   test('poller publishes committed events and stops on shutdown', async () => {
