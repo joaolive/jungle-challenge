@@ -4,7 +4,9 @@ import { Migrator } from '@mikro-orm/migrations';
 import { MikroORM } from '@mikro-orm/postgresql';
 import { NestFactory } from '@nestjs/core';
 import { INestApplication } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Client } from 'pg';
+import { configureHttp } from './configure-http';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
   ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
@@ -49,7 +51,8 @@ beforeAll(async () => {
   process.env.SQS_CONSUMER_ENABLED = '0';
   process.env.LOG_ENABLED = '0';
   const { AppModule } = await import('../../app.module');
-  app = await NestFactory.create(AppModule, { logger: false });
+  app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: false });
+  configureHttp(app as NestExpressApplication);
   await app.listen(0, '127.0.0.1');
   const address = app.getHttpServer().address() as { port: number };
   apiUrl = `http://127.0.0.1:${address.port}`;
@@ -70,6 +73,20 @@ afterAll(async () => {
 });
 
 describe('wallet HTTP API', () => {
+  test('returns the contract error for a raw JSON body above 64 KiB', async () => {
+    const response = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: randomUUID(),
+        initialBalance: { amount: '0.00', currency: 'BRL' },
+      }) + ' '.repeat(66_000),
+    });
+    const body = await response.json() as { code?: string; correlationId?: string };
+    expect(response.status).toBe(400);
+    expect(body.code).toBe('INVALID_PAYLOAD');
+    expect(typeof body.correlationId).toBe('string');
+  });
+
   test('opens a funded wallet with atomic OPENING and one ledger entry', async () => {
     const response = await fetch(`${apiUrl}/wallets`, {
       method: 'POST',
