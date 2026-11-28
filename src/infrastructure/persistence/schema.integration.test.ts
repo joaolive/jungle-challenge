@@ -69,6 +69,33 @@ describe('financial schema migration', () => {
       .rejects.toMatchObject({ code: '23514' });
   });
 
+  test('requires version one when a wallet is inserted', async () => {
+    await expect(db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', 0, 2)`, [randomUUID(), randomUUID()]))
+      .rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('keeps wallet identity immutable and increments version with balance', async () => {
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`UPDATE ${table('wallets')} SET player_id = $1 WHERE id = $2`,
+        [randomUUID(), walletId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`UPDATE ${table('wallets')}
+        SET balance_cents = 1 WHERE id = $1`, [walletId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
   test('reverses the migration', async () => {
     await orm.migrator.down({ to: 0, schema });
     const result = await db.query<{ table_name: string }>(
