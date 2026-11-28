@@ -10,6 +10,10 @@ const databaseUrl = process.env.TEST_DATABASE_URL
 const table = (name: string): string => `"${schema}"."${name}"`;
 const walletId = '00000000-0000-4000-8000-000000000001';
 const playerId = '00000000-0000-4000-8000-000000000002';
+const fundedWalletId = '00000000-0000-4000-8000-000000000003';
+const fundedPlayerId = '00000000-0000-4000-8000-000000000004';
+const openingId = '00000000-0000-4000-8000-000000000005';
+const openingLedgerId = '00000000-0000-4000-8000-000000000006';
 let orm: Awaited<ReturnType<typeof MikroORM.init>>;
 let db: Client;
 
@@ -94,6 +98,66 @@ describe('financial schema migration', () => {
     } finally {
       await db.query('ROLLBACK');
     }
+  });
+
+  test('rejects a positive wallet without an atomic OPENING ledger', async () => {
+    await db.query('BEGIN');
+    await db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', 10000, 1)`, [randomUUID(), randomUUID()]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('commits a positive wallet with OPENING and its exact ledger entry', async () => {
+    await db.query('BEGIN');
+    try {
+      await db.query(`INSERT INTO ${table('wallets')}
+        (id, player_id, currency, balance_cents, version)
+        VALUES ($1, $2, 'BRL', 10000, 1)`, [fundedWalletId, fundedPlayerId]);
+      await db.query(`INSERT INTO ${table('wager_transactions')}
+        (id, player_id, wallet_id, kind, amount_cents, currency, status,
+         result_balance_cents, processed_at)
+        VALUES ($1, $2, $3, 'OPENING', 10000, 'BRL', 'PROCESSED', 10000, now())`,
+      [openingId, fundedPlayerId, fundedWalletId]);
+      await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+        (id, wallet_id, transaction_id, wallet_version, currency, direction,
+         amount_cents, balance_before_cents, balance_after_cents)
+        VALUES ($1, $2, $3, 1, 'BRL', 'CREDIT', 10000, 0, 10000)`,
+      [openingLedgerId, fundedWalletId, openingId]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    }
+    const result = await db.query<{ balance_cents: string }>(
+      `SELECT balance_cents FROM ${table('wallets')} WHERE id = $1`, [fundedWalletId],
+    );
+    expect(result.rows[0]?.balance_cents).toBe('10000');
+  });
+
+  test('rejects a balance change without a matching ledger entry', async () => {
+    await db.query('BEGIN');
+    await db.query(`UPDATE ${table('wallets')}
+      SET balance_cents = 10100, version = 2 WHERE id = $1`, [fundedWalletId]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('rejects an extra ledger entry without a wallet balance change', async () => {
+    const transactionId = randomUUID();
+    await db.query('BEGIN');
+    await db.query(`INSERT INTO ${table('wager_transactions')}
+      (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+       player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+       status, result_balance_cents, processed_at)
+      VALUES ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+       'WIN', 100, 'BRL', 'PROCESSED', 10100, now())`,
+    [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64), fundedPlayerId, fundedWalletId]);
+    await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+      (id, wallet_id, transaction_id, wallet_version, currency, direction,
+       amount_cents, balance_before_cents, balance_after_cents)
+      VALUES ($1, $2, $3, 2, 'BRL', 'CREDIT', 100, 10000, 10100)`,
+    [randomUUID(), fundedWalletId, transactionId]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
   });
 
   test('reverses the migration', async () => {
