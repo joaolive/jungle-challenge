@@ -95,6 +95,23 @@ async function submit(body: object, key: string): Promise<Response> {
 }
 
 describe('wager HTTP API', () => {
+  test('rejects an explicit null reference instead of treating it as absent', async () => {
+    const externalId = `null-reference-${randomUUID()}`;
+    const response = await submit({
+      ...wager(externalId, '1.00'), referenceExternalTransactionId: null,
+    }, `key-${externalId}`);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: 'INVALID_PAYLOAD' });
+  });
+
+  test('rejects a zero-value bet before looking up a missing wallet', async () => {
+    const response = await submit({
+      ...wager(`zero-${randomUUID()}`, '0.00'), walletId: randomUUID(),
+    }, `key-zero-${randomUUID()}`);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: 'INVALID_PAYLOAD' });
+  });
+
   test('two BETs of 80 against 100 leave one debit and balance 20', async () => {
     const first = await submit(wager('bet-1'), 'key-1');
     const second = await submit(wager('bet-2'), 'key-2');

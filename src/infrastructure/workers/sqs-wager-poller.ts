@@ -12,6 +12,7 @@ export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
   })();
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
+  private stopping = false;
 
   constructor(private readonly consumer: SqsWagerConsumer) {}
 
@@ -25,7 +26,9 @@ export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
+    this.consumer.beginShutdown();
     if (!this.active) return;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const completed = await Promise.race([
@@ -39,7 +42,7 @@ export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
   }
 
   private poll(): void {
-    if (this.active) return;
+    if (this.stopping || this.active) return;
     this.active = this.consumer.consumeOnce()
       .then(() => undefined)
       .catch((error: unknown) => {

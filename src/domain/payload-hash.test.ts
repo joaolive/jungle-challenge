@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { hashWagerPayload, WagerPayload } from './payload-hash';
+import { hashInboxPayload, hashWagerPayload, WagerPayload } from './payload-hash';
 
 const payload: WagerPayload = {
   providerId: 'provider-1',
@@ -40,4 +40,11 @@ describe('hashWagerPayload', () => {
     expect(hashWagerPayload({ ...payload, referenceExternalTransactionId: null }))
       .toBe(hashWagerPayload(payload));
   });
+});
+
+test('inbox hash uses the canonical message ID, type and data envelope', () => {
+  expect(hashInboxPayload('message-1', payload, 'key-1'))
+    .toBe('9550340a7210c49d83b911a5dd1ac29d64de5c46c7056d5f0531af08fb01772b');
+  expect(hashInboxPayload('message-2', payload, 'key-1'))
+    .not.toBe(hashInboxPayload('message-1', payload, 'key-1'));
 });

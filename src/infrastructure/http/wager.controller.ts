@@ -81,16 +81,19 @@ export class WagerController {
     if (input.kind === 'OPENING') return invalid('INVALID_KIND');
     if (input.kind !== 'BET' && input.kind !== 'WIN' && input.kind !== 'LOSS'
       && input.kind !== 'REFUND' && input.kind !== 'ROLLBACK') return invalid('INVALID_KIND');
-    if (input.referenceExternalTransactionId !== undefined
-      && input.referenceExternalTransactionId !== null
-      && !text(input.referenceExternalTransactionId, 128)) return invalid();
+    const hasReference = Object.prototype.hasOwnProperty.call(input,
+      'referenceExternalTransactionId');
+    if (hasReference && !text(input.referenceExternalTransactionId, 128)) return invalid();
+    if ((input.kind === 'BET' || input.kind === 'LOSS') && hasReference
+      || (input.kind === 'REFUND' || input.kind === 'ROLLBACK') && !hasReference) return invalid();
     if (input.money === null || typeof input.money !== 'object'
       || Array.isArray(input.money)) return invalid();
     const money = input.money as Record<string, unknown>;
     if (Object.keys(money).length !== 2 || !text(money.amount, 32)
       || money.currency !== 'BRL') return invalid();
     try {
-      Money.from({ amount: money.amount, currency: money.currency });
+      const parsedMoney = Money.from({ amount: money.amount, currency: money.currency });
+      if (input.kind !== 'LOSS' && !parsedMoney.isPositive()) return invalid();
     } catch {
       return invalid();
     }
@@ -103,8 +106,8 @@ export class WagerController {
       gameId: input.gameId,
       kind: input.kind,
       money: { amount: money.amount, currency: money.currency },
-      ...(input.referenceExternalTransactionId == null ? {}
-        : { referenceExternalTransactionId: input.referenceExternalTransactionId }),
+      ...(!hasReference ? {}
+        : { referenceExternalTransactionId: input.referenceExternalTransactionId as string }),
     };
     const startedAt = performance.now();
     try {

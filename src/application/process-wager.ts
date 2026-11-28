@@ -2,7 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { EntityManager, MikroORM, UniqueConstraintViolationException } from '@mikro-orm/core';
 import { randomUUID } from 'node:crypto';
 import { Money, MoneyProps } from '../domain/money';
-import { hashInboxPayload, hashWagerPayload, WagerPayload } from '../domain/payload-hash';
+import { hashInboxPayload, hashLegacyInboxPayload, hashWagerPayload,
+  WagerPayload } from '../domain/payload-hash';
 import { settleWager } from '../domain/settle-wager';
 import { WalletLedgerEntry } from '../domain/wallet-ledger-entry';
 import { WagerTransaction, WagerStatus } from '../domain/wager-transaction';
@@ -139,10 +140,11 @@ export class ProcessWager {
   private async recordInbox(em: EntityManager, input: ProcessWagerInput): Promise<void> {
     const delivery = input.delivery;
     if (!delivery) return;
-    const hash = hashInboxPayload(input.payload, input.idempotencyKey);
+    const hash = hashInboxPayload(delivery.messageId, input.payload, input.idempotencyKey);
     const existingHash = await this.repository.insertOrGetInboxHash(
       em, delivery.consumerName, delivery.messageId, hash);
-    if (existingHash !== hash) {
+    if (existingHash !== hash
+      && existingHash !== hashLegacyInboxPayload(input.payload, input.idempotencyKey)) {
       throw new InboxMessageConflictError('SQS message ID has a different payload');
     }
   }

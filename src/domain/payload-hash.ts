@@ -14,8 +14,8 @@ export interface WagerPayload {
   referenceExternalTransactionId?: string | null;
 }
 
-export function hashWagerPayload(payload: WagerPayload): string {
-  const business = {
+function businessFields(payload: WagerPayload) {
+  return {
     providerId: payload.providerId,
     externalTransactionId: payload.externalTransactionId,
     playerId: payload.playerId,
@@ -27,10 +27,21 @@ export function hashWagerPayload(payload: WagerPayload): string {
     ...(payload.referenceExternalTransactionId == null
       ? {} : { referenceExternalTransactionId: payload.referenceExternalTransactionId }),
   };
-  return createHash('sha256').update(canonicalJson(business), 'utf8').digest('hex');
 }
 
-export function hashInboxPayload(payload: WagerPayload, idempotencyKey: string): string {
+export function hashWagerPayload(payload: WagerPayload): string {
+  return createHash('sha256').update(canonicalJson(businessFields(payload)), 'utf8').digest('hex');
+}
+
+export function hashInboxPayload(messageId: string, payload: WagerPayload,
+  idempotencyKey: string): string {
+  return createHash('sha256').update(canonicalJson({
+    messageId, type: 'WagerTransactionRequested',
+    data: { ...businessFields(payload), idempotencyKey },
+  }), 'utf8').digest('hex');
+}
+
+export function hashLegacyInboxPayload(payload: WagerPayload, idempotencyKey: string): string {
   return createHash('sha256').update(canonicalJson({
     idempotencyKey, businessHash: hashWagerPayload(payload),
   }), 'utf8').digest('hex');

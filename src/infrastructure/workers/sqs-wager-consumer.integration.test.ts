@@ -5,12 +5,14 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
-  CreateQueueCommand, DeleteQueueCommand, GetQueueAttributesCommand,
+  CreateQueueCommand, DeleteMessageCommand, DeleteQueueCommand, GetQueueAttributesCommand,
   ChangeMessageVisibilityCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { Client } from 'pg';
 import { ProcessWager } from '../../application/process-wager';
+import { hashLegacyInboxPayload, WagerPayload } from '../../domain/payload-hash';
 import { MetricsRegistry } from '../observability/metrics-registry';
+import { StructuredLogger } from '../observability/structured-logger';
 import { SqsWagerConsumer } from './sqs-wager-consumer';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
@@ -155,6 +157,19 @@ async function send(body: object | string): Promise<void> {
 }
 
 describe('SQS wager consumer with MiniStack', () => {
+  test('routes a null reference to DLQ without recording inbox', async () => {
+    const messageId = randomUUID();
+    const invalid = envelope(messageId, '1.00') as {
+      data: Record<string, unknown>;
+    };
+    invalid.data.referenceExternalTransactionId = null;
+    await send(invalid);
+    expect(await consumer.consumeOnce(0)).toBe(1);
+    const inbox = await db.query<{ count: string }>(
+      'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
+    expect(inbox.rows[0]?.count).toBe('0');
+  });
+
   test('acks only after inbox, transaction, ledger and outbox commit', async () => {
     const messageId = randomUUID();
     await send(envelope(messageId));
@@ -178,6 +193,25 @@ describe('SQS wager consumer with MiniStack', () => {
     expect(count.rows[0]?.count).toBe('2');
   });
 
+  test('replays an inbox row written with the previous hash format', async () => {
+    const messageId = randomUUID();
+    const message = envelope(messageId, '1.00') as {
+      data: WagerPayload & { idempotencyKey: string };
+    };
+    await send(message);
+    expect(await consumer.consumeOnce(0)).toBe(1);
+    await db.query(`update inbox_messages set payload_hash = $1 where message_id = $2`, [
+      hashLegacyInboxPayload(message.data, message.data.idempotencyKey), messageId,
+    ]);
+    await send(message);
+    expect(await consumer.consumeOnce(0)).toBe(1);
+    const ledger = await db.query<{ count: string }>(`
+      select count(*)::text from wallet_ledger_entries l
+      join wager_transactions t on t.id = l.transaction_id
+      where t.external_transaction_id = $1`, [`sqs-${messageId}`]);
+    expect(ledger.rows[0]?.count).toBe('1');
+  });
+
   test('routes malformed envelopes and reused message IDs with different payload to DLQ', async () => {
     const messageId = randomUUID();
     await send('{broken-json');
@@ -189,7 +223,7 @@ describe('SQS wager consumer with MiniStack', () => {
     const dlq = await sqs.send(new ReceiveMessageCommand({
       QueueUrl: dlqUrl, MaxNumberOfMessages: 10, WaitTimeSeconds: 0,
     }));
-    expect(dlq.Messages).toHaveLength(2);
+    expect(dlq.Messages).toHaveLength(3);
     expect((dlq.Messages ?? []).map((message) => message.Body)).toContain('{broken-json');
   });
 
@@ -360,7 +394,7 @@ describe('SQS wager consumer with MiniStack', () => {
     const body = await response.text();
     expect(response.status).toBe(200);
     expect(body).toMatch(/jungle_duplicate_messages_total\{source="sqs"\} [1-9][0-9]*/);
-    expect(body).toContain('jungle_dlq_messages_total 2');
+    expect(body).toContain('jungle_dlq_messages_total 3');
     expect(body).toContain('jungle_wager_processing_seconds_count');
     expect(body).not.toContain('broken-json');
     expect(body).not.toContain(walletId);
@@ -405,6 +439,47 @@ describe('SQS wager consumer with MiniStack', () => {
       expect(row.rows[0]?.count).toBe('0');
     } finally {
       if (brokenApp) await brokenApp.close();
+    }
+  });
+
+  test('releases a message received just as shutdown begins', async () => {
+    const messageId = randomUUID();
+    await send(envelope(messageId, '1.00'));
+    const isolated = new SqsWagerConsumer(app.get(ProcessWager),
+      app.get(MetricsRegistry), app.get(StructuredLogger));
+    const client = (isolated as unknown as { sqs: SQSClient }).sqs;
+    const originalSend = client.send.bind(client);
+    let received!: () => void;
+    let release!: () => void;
+    const receivedSignal = new Promise<void>((resolve) => { received = resolve; });
+    const releaseSignal = new Promise<void>((resolve) => { release = resolve; });
+    Object.defineProperty(client, 'send', { value: async (...args: unknown[]) => {
+      const response = await Reflect.apply(originalSend, client, args);
+      if (args[0] instanceof ReceiveMessageCommand) {
+        received();
+        await releaseSignal;
+      }
+      return response;
+    } });
+    try {
+      const pending = isolated.consumeOnce(0);
+      await receivedSignal;
+      isolated.beginShutdown();
+      release();
+      expect(await pending).toBe(0);
+      const inbox = await db.query<{ count: string }>(
+        'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
+      expect(inbox.rows[0]?.count).toBe('0');
+      const redelivered = await sqs.send(new ReceiveMessageCommand({
+        QueueUrl: inputUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 0,
+      }));
+      expect(redelivered.Messages?.[0]?.Body ?? '').toContain(messageId);
+      await sqs.send(new DeleteMessageCommand({
+        QueueUrl: inputUrl, ReceiptHandle: redelivered.Messages![0]!.ReceiptHandle!,
+      }));
+    } finally {
+      release();
+      isolated.onApplicationShutdown();
     }
   });
 });

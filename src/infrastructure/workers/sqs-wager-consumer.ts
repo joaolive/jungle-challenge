@@ -1,6 +1,7 @@
 import {
   ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueUrlCommand,
-  Message, ReceiveMessageCommand, SendMessageCommand, SQSClient,
+  Message, ReceiveMessageCommand, ReceiveMessageCommandOutput,
+  SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -60,12 +61,11 @@ function parseEnvelope(body: string): ParsedWagerMessage {
     && data.kind !== 'REFUND' && data.kind !== 'ROLLBACK') {
     throw new InvalidSqsEnvelopeError('Invalid wager kind');
   }
-  if (data.referenceExternalTransactionId !== undefined
-    && data.referenceExternalTransactionId !== null
-    && !text(data.referenceExternalTransactionId, 128)) {
+  const hasReference = Object.prototype.hasOwnProperty.call(data,
+    'referenceExternalTransactionId');
+  if (hasReference && !text(data.referenceExternalTransactionId, 128)) {
     throw new InvalidSqsEnvelopeError('Invalid reference ID');
   }
-  const hasReference = data.referenceExternalTransactionId != null;
   if ((data.kind === 'BET' || data.kind === 'LOSS') && hasReference
     || (data.kind === 'REFUND' || data.kind === 'ROLLBACK') && !hasReference) {
     throw new InvalidSqsEnvelopeError('Invalid reference for wager kind');
@@ -74,7 +74,12 @@ function parseEnvelope(body: string): ParsedWagerMessage {
     || !text(data.money.amount, 32) || data.money.currency !== 'BRL') {
     throw new InvalidSqsEnvelopeError('Invalid money');
   }
-  try { Money.from({ amount: data.money.amount, currency: data.money.currency }); }
+  try {
+    const money = Money.from({ amount: data.money.amount, currency: data.money.currency });
+    if (data.kind !== 'LOSS' && !money.isPositive()) {
+      throw new InvalidSqsEnvelopeError('Invalid money');
+    }
+  }
   catch { throw new InvalidSqsEnvelopeError('Invalid money'); }
   return {
     messageId: parsed.messageId,
@@ -93,6 +98,8 @@ function parseEnvelope(body: string): ParsedWagerMessage {
 
 @Injectable()
 export class SqsWagerConsumer implements OnApplicationShutdown {
+  private stopping = false;
+  private receiveAbort: AbortController | undefined;
   private readonly inFlight = new Map<string, {
     queueUrl: string;
     heartbeat?: ReturnType<typeof setInterval>;
@@ -126,18 +133,36 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
   ) {}
 
   async consumeOnce(waitSeconds = 2): Promise<number> {
+    if (this.stopping) return 0;
     const inputUrl = await this.queueUrl(this.inputName);
-    const response = await this.sqs.send(new ReceiveMessageCommand({
-      QueueUrl: inputUrl, MaxNumberOfMessages: 1,
-      WaitTimeSeconds: waitSeconds,
-      MessageSystemAttributeNames: ['ApproximateReceiveCount'],
-    }));
+    if (this.stopping) return 0;
+    const receiveAbort = new AbortController();
+    this.receiveAbort = receiveAbort;
+    let response: ReceiveMessageCommandOutput;
+    try {
+      response = await this.sqs.send(new ReceiveMessageCommand({
+        QueueUrl: inputUrl, MaxNumberOfMessages: 1,
+        WaitTimeSeconds: waitSeconds,
+        MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+      }), { abortSignal: receiveAbort.signal });
+    } catch (error) {
+      if (this.stopping && receiveAbort.signal.aborted) return 0;
+      throw error;
+    } finally {
+      if (this.receiveAbort === receiveAbort) this.receiveAbort = undefined;
+    }
     const message = response.Messages?.[0];
     if (!message) return 0;
     if (!message.ReceiptHandle || message.Body === undefined) {
       throw new Error('SQS returned a message without body or receipt handle');
     }
     const receiptHandle = message.ReceiptHandle;
+    if (this.stopping) {
+      await this.sqs.send(new ChangeMessageVisibilityCommand({
+        QueueUrl: inputUrl, ReceiptHandle: receiptHandle, VisibilityTimeout: 0,
+      }));
+      return 0;
+    }
     this.inFlight.set(receiptHandle, { queueUrl: inputUrl });
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let parsed: ParsedWagerMessage | undefined;
@@ -146,8 +171,9 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       parsed = parseEnvelope(message.Body);
       heartbeat = setInterval(() => {
         const active = this.inFlight.get(receiptHandle);
-        if (!active) return;
-        active.renewal = this.sqs.send(new ChangeMessageVisibilityCommand({
+        if (!active || active.renewal) return;
+        let renewal: Promise<void>;
+        renewal = this.sqs.send(new ChangeMessageVisibilityCommand({
           QueueUrl: inputUrl, ReceiptHandle: receiptHandle,
           VisibilityTimeout: 60,
         })).then(() => undefined).catch((error: unknown) => {
@@ -156,7 +182,10 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
             messageId: message.MessageId,
             errorName: error instanceof Error ? error.name : 'UnknownError',
           }) + '\n');
+        }).finally(() => {
+          if (active.renewal === renewal) delete active.renewal;
         });
+        active.renewal = renewal;
       }, this.visibilityHeartbeatMs);
       this.inFlight.get(receiptHandle)!.heartbeat = heartbeat;
       const result = await this.processWager.execute({
@@ -220,6 +249,11 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
     }
   }
 
+  beginShutdown(): void {
+    this.stopping = true;
+    this.receiveAbort?.abort();
+  }
+
   async releaseUnconfirmed(): Promise<void> {
     for (const [receiptHandle, active] of this.inFlight) {
       if (active.heartbeat) clearInterval(active.heartbeat);
@@ -259,6 +293,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
   }
 
   onApplicationShutdown(): void {
+    this.beginShutdown();
     this.sqs.destroy();
   }
 }
