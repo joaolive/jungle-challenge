@@ -1,0 +1,81 @@
+# Arquitetura do processador de apostas
+
+## Escopo e execução
+
+O serviço é uma API NestJS executada com Bun. PostgreSQL 17 guarda o estado financeiro e as tabelas de inbox/outbox; MiniStack fornece as filas SQS locais. O Compose sobe PostgreSQL e MiniStack, cria as filas, aplica as migrations e inicia a aplicação. A mesma imagem pode rodar em várias instâncias conectadas ao mesmo banco e às mesmas filas.
+
+```mermaid
+flowchart LR
+  H[HTTP] --> U[ProcessWager]
+  Q[wager-transactions.fifo] --> C[Consumidor SQS]
+  C --> U
+  U --> P[(PostgreSQL: wallet, transação, ledger, inbox, outbox)]
+  P --> O[Publicador da outbox]
+  O --> E[wager-events.fifo]
+  C --> D[wager-transactions-dlq.fifo]
+```
+
+`Money`, `Wallet`, `WagerTransaction`, `WalletLedgerEntry` e os quatro eventos vivem em `src/domain`, sem dependências de NestJS ou AWS. Os casos de uso usam o `EntityManager.transactional()` do MikroORM e SQL explícito para locks, inserts, consultas e claims. As migrations definem o contrato persistente. Ainda não há mapeamentos de entidade MikroORM para as tabelas: o ORM fornece a conexão e a fronteira transacional.
+
+## Invariantes financeiros
+
+- Valores de entrada são strings decimais com duas casas. `Money` calcula em `bigint`; PostgreSQL armazena centavos em `bigint`. A API aceita BRL nesta entrega.
+- Uma wallet existe por `(player_id, currency)`. Seu saldo não fica negativo e a versão começa em 1, aumentando uma vez por mudança de saldo.
+- Cada mudança de saldo cria um lançamento imutável com saldo anterior, saldo posterior, direção, valor e versão. `LOSS` não muda saldo nem cria lançamento. A reconciliação soma créditos menos débitos em um snapshot `REPEATABLE READ READ ONLY`.
+- `OPENING` é interno. Uma abertura positiva persiste wallet, transação, ledger e dois eventos no mesmo commit. Abertura com zero cria somente a wallet.
+- A idempotência usa chave única e SHA-256 do payload financeiro canônico. Replay devolve o estado e o saldo guardados na transação original. Reutilizar a chave com outro payload ou o ID externo com outra chave gera conflito.
+- `REFUND` e `ROLLBACK` exigem referência processada da mesma operação, provider, player, wallet, moeda e rodada. O valor da reversão é o valor referenciado. Um índice parcial impede duas reversões diretas processadas da mesma referência.
+
+As migrations acrescentam checks de formato/estado, índices únicos, triggers de imutabilidade e triggers diferidas que verificam wallet, ledger e transação ao fim do commit. O endpoint de reconciliação oferece uma verificação independente do total do histórico.
+
+## Fluxo de escrita
+
+1. A entrada HTTP ou SQS é validada antes de chamar `ProcessWager`. A entrada SQS acrescenta `(consumerName, messageId)`.
+2. O caso de uso abre uma transação SQL. Para SQS, insere ou consulta a inbox antes de obter o lock financeiro. Um `messageId` repetido com hash diferente falha sem novo efeito.
+3. Faz `SELECT ... FOR UPDATE` na linha da wallet. Após o lock, consulta novamente a chave de idempotência e o ID externo; assim duas instâncias não decidem com saldo desatualizado.
+4. Resolve a referência, aplica a regra de domínio e grava a transação. Se houver movimento, atualiza wallet e insere ledger. Registra o evento de status e, quando há movimento, `WalletBalanceChanged` na outbox dentro da mesma transação.
+5. O commit torna o resultado visível. O consumidor SQS apaga a mensagem de entrada somente depois desse ponto.
+
+`BET` debita. `WIN` credita seu próprio valor, inclusive quando referencia uma `BET` de outro valor. `LOSS` apenas registra um resultado. `REFUND` credita uma `BET` processada. `ROLLBACK` aplica a direção inversa de uma `BET`, `WIN` ou `REFUND`. Falta de saldo e limite de `bigint` tornam a operação `REJECTED` sem lançamento.
+
+Referência inexistente ou ainda pendente deixa a transação em `PENDING_REFERENCE`. O worker procura IDs vencidos, obtém o lock da wallet antes da linha da transação, revalida o estado e tenta novamente. O backoff começa em 5 segundos e chega a 5 minutos; o prazo da primeira tentativa é 24 horas. O fim do prazo ou uma referência rejeitada gera uma rejeição persistida e auditável.
+
+## SQS, inbox e outbox
+
+O consumidor usa long polling em `wager-transactions.fifo`. Envelope inválido, wallet inexistente e conflito de identidade/idempotência são enviados diretamente à DLQ. A origem só recebe ack após a DLQ aceitar a cópia. Falhas transitórias deixam a origem sem ack e ajustam a visibilidade com backoff. A fila tem redrive nativo após cinco recebimentos. Um heartbeat renova a visibilidade durante processamento demorado. Em `SIGTERM`, o poller deixa de buscar mensagens e aguarda a operação em andamento.
+
+A inbox guarda `(consumer_name, message_id)` e um hash que inclui a chave de idempotência e o payload financeiro, sem `occurredAt`. Inbox, transação financeira, ledger e outbox participam do mesmo commit. Uma redelivery após o commit e antes do ack encontra o registro e não duplica o movimento.
+
+O publicador reserva até 25 linhas da outbox com `FOR UPDATE SKIP LOCKED`, confirma a reserva e só então chama SQS. A coluna `position` define a ordem de inserção; apenas o primeiro evento ainda não publicado de cada wallet pode ser reservado. A reserva dura 60 segundos; outra instância assume uma reserva expirada. O payload publicado contém o `eventId` persistido, que também é `MessageDeduplicationId`; a wallet é `MessageGroupId`. Falhas de envio liberam o claim e agendam backoff. A entrega é pelo menos uma vez: consumidores de `wager-events.fifo` precisam deduplicar por `eventId`.
+
+## API e falhas
+
+| Rota | Uso | Respostas principais |
+|---|---|---|
+| `POST /wallets` | Abrir wallet | `201`, `400`, `409`, `413`, `503` |
+| `GET /wallets/:id` | Saldo e versão | `200`, `400`, `404`, `503` |
+| `GET /wallets/:id/ledger` | Ledger com cursor estável | `200`, `400`, `404`, `503` |
+| `POST /wallets/:id/reconciliation` | Comparar saldo e soma do ledger | `200`, `400`, `404`, `503` |
+| `POST /wagering/transactions` | Processar operação com `Idempotency-Key` | `201`, `200` replay, `202` pendente, `400`, `404`, `409`, `413`, `422`, `503` |
+| `GET /wagering/transactions/:id` | Consultar resultado persistido | `200`, `400`, `404`, `503` |
+| `GET /providers/:providerId/wagering/transactions/:externalId` | Consultar pelo ID externo | `200`, `400`, `404`, `503` |
+| `GET /health/live`, `GET /health/ready` | Vida do processo e dependências | `200`; readiness pode retornar `503` |
+| `GET /metrics` | Métricas Prometheus | `200` quando o banco responde |
+
+Respostas de erro HTTP conhecidas incluem `code`, `message` e `correlationId`. Rejeições financeiras ficam na transação com `failureCode` e não geram ledger. Códigos usados incluem `INSUFFICIENT_FUNDS`, `REVERSAL_INSUFFICIENT_FUNDS`, `BALANCE_LIMIT_EXCEEDED`, `PLAYER_WALLET_MISMATCH`, `CURRENCY_MISMATCH`, `REFERENCE_SELF`, `REFERENCE_NOT_FOUND`, `REFERENCE_TIMEOUT`, `REFERENCE_NOT_PROCESSED`, `REFERENCE_CONTEXT_MISMATCH`, `REFERENCE_KIND_INVALID`, `REFERENCE_AMOUNT_MISMATCH` e `REFERENCE_ALREADY_REVERSED`.
+
+`FAILED` existe no modelo e no schema, mas esta entrega não converte indisponibilidade temporária em estado terminal. Operações já confirmadas continuam consultáveis pelo ID interno ou externo.
+
+## Operação e verificação
+
+Os comandos de setup, teste e diagnóstico estão no [README](README.md). `GET /health/live` não consulta dependências. `GET /health/ready` faz `SELECT 1` e consulta os atributos das três filas SQS configuradas. `GET /metrics` consulta estados financeiros e lag da outbox no banco, além de expor contadores locais de duplicatas, retry SQS, DLQ, conflitos de lock e histograma de latência. Agregue os contadores locais de todas as instâncias no coletor. Logs JSON carregam IDs, estado e nomes de erro; não carregam valor, saldo ou payload de mensagem.
+
+A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e reversão de migrations, 50 replays paralelos, saldo disputado por três processos Bun reais, morte de worker após commit e antes do ack com redelivery, cinco falhas transitórias até o redrive nativo, dois publishers, ordem por wallet, takeover de claim vencido, e publicação após reinício de uma instância. As verificações financeiras são feitas no PostgreSQL real, com MiniStack para as filas.
+
+## Limitações e próximas decisões
+
+- **Identidade:** não existe IdP ativo nesta demonstração. Rotas de wallet, transações e métricas estão abertas; não exponha a aplicação à internet ou a dados reais. Uma integração OIDC precisa validar assinatura, issuer, audience e expiração e vincular o claim do provider ao `providerId` do corpo antes de aceitar comandos ou consultas.
+- **Falha no commit após perda de conexão:** o cliente pode não saber se a transação foi confirmada. Deve consultar o ID externo ou reenviar a mesma chave e payload; a idempotência devolve o resultado persistido quando o commit ocorreu.
+- **Contrato HTTP:** o bootstrap limita o corpo JSON bruto a 64 KiB; a operação de aposta também valida o objeto serializado. O parser retorna `413` para um corpo acima desse limite, enquanto a spec previa `400 INVALID_PAYLOAD`. A decisão está registrada no relatório de desvios.
+- **Schema/ORM:** as tabelas usam SQL explícito via MikroORM; mapeamentos de entidades ainda não foram introduzidos. Isso mantém as garantias de banco, mas diverge da organização de infraestrutura descrita na spec.
+- **Migração da ordem da outbox:** eventos anteriores à coluna `position` são numerados por `occurred_at` e ID. Se dois eventos antigos tiverem exatamente o mesmo horário, essa ordem histórica pode diferir da ordem original de inserção. Eventos novos recebem sequência na inserção.

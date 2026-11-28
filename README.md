@@ -9,7 +9,7 @@ NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão impl
 ## Requisitos
 
 - Docker com Compose e acesso ao daemon.
-- Bun 1.x somente para executar comandos fora dos containers. O container da aplicação já usa Bun 1.x.
+- Bun 1.x somente para executar comandos fora dos containers. O container da aplicação já usa Bun 1.4.5.
 
 ## Iniciar e verificar o ambiente
 
@@ -23,17 +23,31 @@ docker compose exec app bun test
 
 O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem bancos ou schemas descartáveis no PostgreSQL local. A inicialização das filas é idempotente. As portas do Compose ficam vinculadas a `127.0.0.1`, para uso somente na máquina de desenvolvimento.
 
-O publicador da outbox roda ao iniciar a aplicação e consulta eventos pendentes a cada segundo. `OUTBOX_PUBLISHER_ENABLED=0` desliga somente esse worker; `OUTBOX_PUBLISHER_POLL_MS` ajusta o intervalo e `EVENTS_QUEUE_NAME` seleciona a fila de eventos. Mensagens usam o `eventId` como chave de deduplicação FIFO e o ID da wallet como grupo.
+Para experimentar a API, crie uma wallet e use o `id` retornado na aposta:
 
-O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desliga somente esse worker, `SQS_CONSUMER_POLL_MS` ajusta o intervalo, e `SQS_INPUT_QUEUE_NAME`/`SQS_DLQ_QUEUE_NAME` selecionam as filas. Erros transitórios deixam a mensagem sem ack e ajustam a visibilidade com backoff; a política de redrive da fila limita as tentativas a cinco. Durante o processamento, um heartbeat renova a visibilidade a cada 20 segundos (`SQS_VISIBILITY_HEARTBEAT_MS`). O processo aguarda o trabalho em andamento ao receber `SIGTERM`.
+```sh
+curl -sS -X POST http://127.0.0.1:3000/wallets \
+  -H 'Content-Type: application/json' \
+  -d '{"playerId":"11111111-1111-4111-8111-111111111111","initialBalance":{"amount":"100.00","currency":"BRL"}}'
 
-`GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL e as três filas no MiniStack; responde `503` quando uma dependência não está disponível.
+curl -sS -X POST http://127.0.0.1:3000/wagering/transactions \
+  -H 'Content-Type: application/json' -H 'Idempotency-Key: demo-bet-1' \
+  -d '{"providerId":"demo","externalTransactionId":"demo-bet-1","playerId":"11111111-1111-4111-8111-111111111111","walletId":"COLE_O_ID_DA_WALLET","roundId":"round-1","gameId":"game-1","kind":"BET","money":{"amount":"80.00","currency":"BRL"}}'
+```
+
+Repetir o segundo comando com a mesma chave e payload retorna o resultado original com `idempotentReplay: true`. Usar a mesma chave com outro valor retorna `409`. Os [contratos e códigos HTTP](ARCHITECTURE.md#api-e-falhas) estão documentados na arquitetura.
+
+O publicador da outbox roda ao iniciar a aplicação e consulta eventos pendentes a cada segundo. `OUTBOX_PUBLISHER_ENABLED=0` desliga somente esse worker; `OUTBOX_PUBLISHER_POLL_MS` ajusta o intervalo e `EVENTS_QUEUE_NAME` seleciona a fila de eventos. Eventos da mesma wallet são publicados na ordem da posição persistida. Mensagens usam o `eventId` como chave de deduplicação FIFO e o ID da wallet como grupo.
+
+O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desliga somente esse worker, `SQS_CONSUMER_POLL_MS` ajusta o intervalo, e `SQS_INPUT_QUEUE_NAME`/`SQS_DLQ_QUEUE_NAME` selecionam as filas. Erros transitórios deixam a mensagem sem ack e ajustam a visibilidade com backoff; `SQS_RETRY_BASE_SECONDS` controla a base, com padrão de 2 segundos. A política de redrive da fila limita as tentativas a cinco. Durante o processamento, um heartbeat renova a visibilidade a cada 20 segundos (`SQS_VISIBILITY_HEARTBEAT_MS`). O processo aguarda o trabalho em andamento ao receber `SIGTERM`.
+
+`GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL e os atributos das três filas configuradas no MiniStack; responde `503` quando uma dependência não está disponível. Erros de conexão PostgreSQL nas rotas financeiras também retornam `503`; deadlock e serialização repetem a transação até duas vezes com jitter.
 
 `GET /metrics` expõe contagens persistidas de transações por status, retries de outbox e referências pendentes, lag da outbox e contadores locais de duplicatas HTTP/SQS, tentativas SQS, DLQ e conflitos de lock. A latência de processamento é exposta como histograma. As métricas usam apenas rótulos fixos; em várias instâncias, agregue os contadores locais no coletor.
 
-Os logs operacionais são JSON e incluem IDs de correlação, mensagem, transação e wallet quando disponíveis. Não registram montantes, saldos nem corpos de mensagem. `LOG_ENABLED=0` desliga esses logs, principalmente para execução dos testes.
+Os logs operacionais são JSON e incluem IDs de correlação, mensagem, transação e wallet quando disponíveis. Não registram montantes, saldos nem corpos de mensagem. Uma divergência na reconciliação gera alerta e métrica. `LOG_ENABLED=0` desliga esses logs, principalmente para execução dos testes.
 
-A suíte de integração inicia três processos Bun independentes sobre um banco descartável. Ela verifica concorrência na mesma wallet, progresso em wallets distintas e publicação dos eventos pendentes por uma instância substituta após encerrar a primeira.
+A suíte de integração inicia três processos Bun independentes sobre um banco descartável. Ela verifica concorrência na mesma wallet, progresso em wallets distintas e publicação dos eventos pendentes por uma instância substituta após encerrar a primeira. Outro teste mata um consumidor Bun após o commit e antes do ack e comprova que a redelivery não cria um segundo débito.
 
 Para acompanhar logs ou encerrar:
 
@@ -44,6 +58,6 @@ docker compose down
 
 Para desenvolvimento fora do container, copie `.env.example` para `.env`, execute `bun install --frozen-lockfile` e carregue as variáveis antes de `bun run dev`. O lockfile Bun é versionado. O MiniStack foi escolhido porque a imagem atual do LocalStack exige um token de licença para iniciar; o desafio aceita ambos os emuladores.
 
-## Próximos incrementos
+## Documentação e limites
 
-Testes de falha e documentação final seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
+As decisões, a taxonomia de falhas e as limitações estão em [ARCHITECTURE.md](ARCHITECTURE.md). A comparação com a spec aprovada está em [.spec/distributed-wagering/drift.md](.spec/distributed-wagering/drift.md); os achados estão em [CODE_REVIEW.md](CODE_REVIEW.md) e [SECURITY_REVIEW.md](SECURITY_REVIEW.md). **A API não autentica provedores ou titulares nesta demonstração e não deve receber tráfego público ou dados reais.**

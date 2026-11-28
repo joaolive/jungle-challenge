@@ -1,6 +1,6 @@
 # Invariantes do processador de apostas
 
-Fonte: `desafio.md`. Ainda não há código; os locais de implementação serão preenchidos conforme os incrementos.
+Fonte: `desafio.md`. As regras vivem em `src/domain`, `src/application`, `src/infrastructure` e nas migrations versionadas; os testes de integração exercitam PostgreSQL e MiniStack reais.
 
 - Dinheiro entra e sai como string decimal de duas casas; aritmética nunca usa `number`, `float` ou `double` (domínio `Money`, contratos e colunas `bigint` de centavos).
 - Operações monetárias entre moedas diferentes falham; wallet e transação usam a mesma moeda (domínio, caso de uso e schema).
