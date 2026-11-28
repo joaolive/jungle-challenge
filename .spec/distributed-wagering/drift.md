@@ -25,4 +25,12 @@ Base: `.spec/distributed-wagering/spec.md` (`STATUS: APPROVED`), `.spec/invarian
 | §1.1: formato e valores | Referência explícita `null` passava como ausente; valor zero em `BET` com wallet inexistente retornava `404`. | Parsers HTTP/SQS rejeitam referência nula e valores não positivos antes da busca da wallet; testes cobrem ambos os caminhos. |
 | §2.5: hash da inbox | O digest era calculado de `{ idempotencyKey, businessHash }`. | Novas mensagens usam `{ messageId, type, data }` canônico. Digest de fixture e redelivery de registro legado são testados. |
 
-Não há desvio funcional conhecido em relação à spec aprovada. Os contadores históricos dependem da retenção da outbox; uma política futura de arquivamento precisará preservar os totais. A ausência de identidade foi aceita para a demonstração local e impede uso público ou com dados reais, conforme `SECURITY_REVIEW.md`.
+## Desvios abertos após a revisão completa
+
+| Spec/invariante | Local | Desvio e prova |
+|---|---|---|
+| §1.3/§2.3: `LOSS` e rejeição não têm ledger | `Migration202611280005.ts:82`, `Migration202611280006.ts:6` | A validação da transação só dispara quando ela muda. SQL em banco descartável anexou depois um crédito a `LOSS` concluída e o commit passou. Ver REV-04 em `CODE_REVIEW.md`. |
+| §1.2/§2.3: `OPENING` nasce com a wallet | `Migration202611280006.ts:19` | SQL em banco descartável criou wallet zero e confirmou; outro commit registrou `OPENING` com ledger na versão 2. Ver REV-05. |
+| §1.5: TTL só expira referência ausente ou ainda pendente | `src/domain/settle-wager.ts:38` | Uma referência processada dentro do prazo pode ser rejeitada se o worker acordar após o prazo. Ver REV-06. |
+
+Os contadores históricos dependem da retenção da outbox; uma política futura de arquivamento precisará preservar os totais. A ausência de identidade foi aceita para a demonstração local e impede uso público ou com dados reais, conforme `SECURITY_REVIEW.md`.

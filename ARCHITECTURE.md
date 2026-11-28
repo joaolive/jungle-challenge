@@ -75,6 +75,8 @@ A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e 
 ## Limitações e próximas decisões
 
 - **Identidade:** não existe IdP ativo nesta demonstração. Rotas de wallet, transações e métricas estão abertas; não exponha a aplicação à internet ou a dados reais. Uma integração OIDC precisa validar assinatura, issuer, audience e expiração e vincular o claim do provider ao `providerId` do corpo antes de aceitar comandos ou consultas.
+- **Integridade no schema:** a revisão completa encontrou duas lacunas para escritas SQL diretas em commits separados: ledger posterior ligado a `LOSS` e `OPENING` tardia na versão 2. A API não usa esses caminhos, mas a garantia de banco descrita na spec ainda exige correção. Ver [CODE_REVIEW.md](CODE_REVIEW.md).
+- **Prazo de referência:** se a referência for processada antes do prazo e o worker só reavaliar depois, a operação dependente pode expirar indevidamente. Ver [CODE_REVIEW.md](CODE_REVIEW.md).
 - **Falha no commit após perda de conexão:** o cliente pode não saber se a transação foi confirmada. Deve consultar o ID externo ou reenviar a mesma chave e payload; a idempotência devolve o resultado persistido quando o commit ocorreu.
 - **Contrato HTTP:** o bootstrap limita o corpo JSON bruto a 64 KiB e responde `400 INVALID_PAYLOAD` com `correlationId` quando o limite é excedido. A operação de aposta também valida o objeto serializado.
 - **Migração da ordem da outbox:** eventos anteriores à coluna `position` são numerados por `occurred_at` e ID. Se dois eventos antigos tiverem exatamente o mesmo horário, essa ordem histórica pode diferir da ordem original de inserção. Eventos novos recebem sequência na inserção.
