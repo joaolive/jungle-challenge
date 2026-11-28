@@ -115,12 +115,36 @@ describe('settleWager', () => {
 
   test('an expired pending refund cannot settle when its reference arrives late', () => {
     const pending = settle(tx('REFUND', '80.00', 'bet-external')).transaction;
-    const result = settle(pending, { reference: referenceBet(), at: expiry });
+    const lateReference = tx('BET', '80.00').process(brl('20.00'), expiry);
+    const result = settle(pending, { reference: lateReference, at: expiry });
 
     expect(result.transaction.status).toBe('REJECTED');
     expect(result.transaction.state.failureCode).toBe('REFERENCE_TIMEOUT');
     expect(result.movement).toBeNull();
     expect(result.wallet.balance.toJSON().amount).toBe('100.00');
+  });
+
+  test('settles a reference processed before expiry when the worker wakes after expiry', () => {
+    const pending = settle(tx('REFUND', '80.00', 'bet-external')).transaction;
+    const result = settle(pending, {
+      wallet: wallet('20.00'), reference: referenceBet(),
+      at: '2026-11-29T01:00:00.000Z',
+    });
+
+    expect(result.transaction.status).toBe('PROCESSED');
+    expect(result.wallet.balance.toJSON().amount).toBe('100.00');
+  });
+
+  test('keeps a failed reference rejected when the worker wakes after expiry', () => {
+    const pending = settle(tx('REFUND', '80.00', 'bet-external')).transaction;
+    const rejectedReference = tx('BET', '80.00').reject('INSUFFICIENT_FUNDS', brl('20.00'), at);
+    const result = settle(pending, {
+      wallet: wallet('20.00'), reference: rejectedReference,
+      at: '2026-11-29T01:00:00.000Z',
+    });
+
+    expect(result.transaction.status).toBe('REJECTED');
+    expect(result.transaction.state.failureCode).toBe('REFERENCE_NOT_PROCESSED');
   });
 
   test('rejects mismatched reference amount and a second direct reversal', () => {

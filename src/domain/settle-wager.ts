@@ -37,7 +37,13 @@ export function settleWager(input: SettleWagerInput): SettleWagerResult {
     if (referenceId === current.externalTransactionId) return rejected('REFERENCE_SELF');
     if (current.status === 'PENDING_REFERENCE' && current.expiresAt !== null
       && at >= current.expiresAt) {
-      return rejected(reference === null ? 'REFERENCE_NOT_FOUND' : 'REFERENCE_TIMEOUT');
+      if (reference === null) return rejected('REFERENCE_NOT_FOUND');
+      if (reference.status === 'PENDING' || reference.status === 'PENDING_REFERENCE'
+        || reference.status === 'PROCESSED'
+          && (reference.state.processedAt === null
+            || reference.state.processedAt >= current.expiresAt)) {
+        return rejected('REFERENCE_TIMEOUT');
+      }
     }
     if (reference === null || reference.status === 'PENDING'
       || reference.status === 'PENDING_REFERENCE') {

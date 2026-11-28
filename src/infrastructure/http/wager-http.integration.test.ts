@@ -500,6 +500,51 @@ describe('wager HTTP API', () => {
     }
   });
 
+  test('settles a refund when its reference finished before expiry but the worker ran late', async () => {
+    const player = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: player, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const targetWalletId = (await opening.json() as { id: string }).id;
+    const base = {
+      providerId: 'provider-1', playerId: player, walletId: targetWalletId,
+      roundId: 'round-worker-delay', gameId: 'game-1',
+      money: { amount: '80.00', currency: 'BRL' },
+    };
+    expect((await submit({
+      ...base, externalTransactionId: 'delayed-worker-refund', kind: 'REFUND',
+      referenceExternalTransactionId: 'delayed-worker-bet',
+    }, 'delayed-worker-refund-key')).status).toBe(202);
+    expect((await submit({
+      ...base, externalTransactionId: 'delayed-worker-bet', kind: 'BET',
+    }, 'delayed-worker-bet-key')).status).toBe(201);
+
+    await Bun.sleep(20);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1,
+          next_attempt_at = now() - interval '1 second',
+          expires_at = (select processed_at + interval '1 millisecond'
+            from wager_transactions where idempotency_key = 'delayed-worker-bet-key')
+        where idempotency_key = 'delayed-worker-refund-key'`);
+      expect(await app.get(RetryPendingReference).runDueOnce()).toBe(1);
+      const row = await db.query<{ status: string; failure_code: string | null }>(`
+        select status, failure_code from wager_transactions
+        where idempotency_key = 'delayed-worker-refund-key'`);
+      expect(row.rows[0]).toEqual({ status: 'PROCESSED', failure_code: null });
+      const wallet = await db.query<{ balance_cents: string }>(`
+        select balance_cents::text from wallets where id = $1`, [targetWalletId]);
+      expect(wallet.rows[0]?.balance_cents).toBe('10000');
+    } finally {
+      await db.end();
+    }
+  });
+
   test('automatic worker resumes a due reference without manual invocation', async () => {
     const player = randomUUID();
     const opening = await fetch(`${apiUrl}/wallets`, {
