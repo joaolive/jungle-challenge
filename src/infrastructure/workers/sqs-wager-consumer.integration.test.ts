@@ -6,7 +6,7 @@ import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import {
   CreateQueueCommand, DeleteQueueCommand, GetQueueAttributesCommand,
-  ReceiveMessageCommand, SendMessageCommand, SQSClient,
+  ChangeMessageVisibilityCommand, ReceiveMessageCommand, SendMessageCommand, SQSClient,
 } from '@aws-sdk/client-sqs';
 import { Client } from 'pg';
 import { ProcessWager } from '../../application/process-wager';
@@ -41,6 +41,7 @@ const previous = {
   heartbeat: process.env.SQS_VISIBILITY_HEARTBEAT_MS,
   log: process.env.LOG_ENABLED,
   retryBase: process.env.SQS_RETRY_BASE_SECONDS,
+  shutdownGrace: process.env.SQS_SHUTDOWN_GRACE_MS,
 };
 let admin: Client;
 let db: Client;
@@ -125,6 +126,7 @@ afterAll(async () => {
     SQS_VISIBILITY_HEARTBEAT_MS: previous.heartbeat,
     LOG_ENABLED: previous.log,
     SQS_RETRY_BASE_SECONDS: previous.retryBase,
+    SQS_SHUTDOWN_GRACE_MS: previous.shutdownGrace,
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -306,6 +308,52 @@ describe('SQS wager consumer with MiniStack', () => {
     }
     expect(duplicateDelivery).toBe(0);
   });
+
+  test('shutdown promptly returns visibility for a wager blocked on the wallet lock', async () => {
+    const messageId = randomUUID();
+    await send(envelope(messageId, '1.00'));
+    await db.query('begin');
+    await db.query('select id from wallets where id = $1 for update', [walletId]);
+    process.env.SQS_CONSUMER_ENABLED = '1';
+    process.env.SQS_CONSUMER_POLL_MS = '50';
+    process.env.SQS_SHUTDOWN_GRACE_MS = '100';
+    const { AppModule } = await import('../../app.module');
+    const workerApp = await NestFactory.create(AppModule, { logger: false });
+    await workerApp.init();
+    let closing: Promise<void> | undefined;
+    try {
+      const deadline = Date.now() + 2_000;
+      let invisible = false;
+      while (Date.now() < deadline) {
+        const attributes = await sqs.send(new GetQueueAttributesCommand({
+          QueueUrl: inputUrl,
+          AttributeNames: ['ApproximateNumberOfMessagesNotVisible'],
+        }));
+        invisible = attributes.Attributes?.ApproximateNumberOfMessagesNotVisible === '1';
+        if (invisible) break;
+        await Bun.sleep(20);
+      }
+      expect(invisible).toBe(true);
+      closing = workerApp.close();
+      await Bun.sleep(300);
+      const redelivered = await sqs.send(new ReceiveMessageCommand({
+        QueueUrl: inputUrl, MaxNumberOfMessages: 1, WaitTimeSeconds: 0,
+      }));
+      expect(redelivered.Messages?.[0]?.Body ?? '').toContain(messageId);
+      await sqs.send(new ChangeMessageVisibilityCommand({
+        QueueUrl: inputUrl,
+        ReceiptHandle: redelivered.Messages![0]!.ReceiptHandle!,
+        VisibilityTimeout: 0,
+      }));
+    } finally {
+      await db.query('rollback');
+      await (closing ?? workerApp.close());
+      process.env.SQS_CONSUMER_ENABLED = '0';
+      delete process.env.SQS_CONSUMER_POLL_MS;
+      delete process.env.SQS_SHUTDOWN_GRACE_MS;
+    }
+    expect(await consumer.consumeOnce(0)).toBe(1);
+  }, 10_000);
 
   test('reports SQS duplicates and DLQ sends without message contents', async () => {
     const response = await fetch(`${apiUrl}/metrics`);

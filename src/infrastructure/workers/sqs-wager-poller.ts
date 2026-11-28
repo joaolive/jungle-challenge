@@ -5,6 +5,11 @@ import { StructuredLogger } from '../observability/structured-logger';
 @Injectable()
 export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new StructuredLogger();
+  private readonly shutdownGraceMs = (() => {
+    const configured = Number(process.env.SQS_SHUTDOWN_GRACE_MS ?? '10000');
+    return Number.isSafeInteger(configured)
+      ? Math.max(50, Math.min(configured, 20_000)) : 10_000;
+  })();
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
 
@@ -21,7 +26,16 @@ export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
-    if (this.active) await this.active;
+    if (!this.active) return;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const completed = await Promise.race([
+      this.active.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timeout = setTimeout(() => resolve(false), this.shutdownGraceMs);
+      }),
+    ]);
+    if (timeout) clearTimeout(timeout);
+    if (!completed) await this.consumer.releaseUnconfirmed();
   }
 
   private poll(): void {

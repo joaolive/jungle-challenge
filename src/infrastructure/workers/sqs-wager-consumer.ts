@@ -93,6 +93,11 @@ function parseEnvelope(body: string): ParsedWagerMessage {
 
 @Injectable()
 export class SqsWagerConsumer implements OnApplicationShutdown {
+  private readonly inFlight = new Map<string, {
+    queueUrl: string;
+    heartbeat?: ReturnType<typeof setInterval>;
+    renewal?: Promise<void>;
+  }>();
   private readonly inputName = process.env.SQS_INPUT_QUEUE_NAME ?? 'wager-transactions.fifo';
   private readonly dlqName = process.env.SQS_DLQ_QUEUE_NAME ?? 'wager-transactions-dlq.fifo';
   private readonly visibilityHeartbeatMs = (() => {
@@ -132,16 +137,20 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
     if (!message.ReceiptHandle || message.Body === undefined) {
       throw new Error('SQS returned a message without body or receipt handle');
     }
+    const receiptHandle = message.ReceiptHandle;
+    this.inFlight.set(receiptHandle, { queueUrl: inputUrl });
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let parsed: ParsedWagerMessage | undefined;
     const startedAt = performance.now();
     try {
       parsed = parseEnvelope(message.Body);
       heartbeat = setInterval(() => {
-        void this.sqs.send(new ChangeMessageVisibilityCommand({
-          QueueUrl: inputUrl, ReceiptHandle: message.ReceiptHandle,
+        const active = this.inFlight.get(receiptHandle);
+        if (!active) return;
+        active.renewal = this.sqs.send(new ChangeMessageVisibilityCommand({
+          QueueUrl: inputUrl, ReceiptHandle: receiptHandle,
           VisibilityTimeout: 60,
-        })).catch((error: unknown) => {
+        })).then(() => undefined).catch((error: unknown) => {
           process.stderr.write(JSON.stringify({
             level: 'error', component: 'sqs_visibility_heartbeat',
             messageId: message.MessageId,
@@ -149,6 +158,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
           }) + '\n');
         });
       }, this.visibilityHeartbeatMs);
+      this.inFlight.get(receiptHandle)!.heartbeat = heartbeat;
       const result = await this.processWager.execute({
         payload: parsed.payload, idempotencyKey: parsed.idempotencyKey,
         correlationId: randomUUID(),
@@ -204,7 +214,26 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       }
       return 0;
     } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      this.inFlight.delete(receiptHandle);
       this.metrics.duration((performance.now() - startedAt) / 1000);
+    }
+  }
+
+  async releaseUnconfirmed(): Promise<void> {
+    for (const [receiptHandle, active] of this.inFlight) {
+      if (active.heartbeat) clearInterval(active.heartbeat);
+      await active.renewal;
+      try {
+        await this.sqs.send(new ChangeMessageVisibilityCommand({
+          QueueUrl: active.queueUrl, ReceiptHandle: receiptHandle,
+          VisibilityTimeout: 0,
+        }));
+      } catch (error) {
+        this.logger.errorEvent('sqs_wager_consumer', 'visibility_release_failed', {
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
+      }
     }
   }
 
