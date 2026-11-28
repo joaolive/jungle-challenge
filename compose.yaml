@@ -37,12 +37,22 @@ services:
     command: ["bun", "scripts/create-queues.ts"]
     environment: &app-environment
       DATABASE_URL: postgresql://jungle:jungle@postgres:5432/jungle
+      TEST_DATABASE_URL: postgresql://jungle:jungle@postgres:5432/jungle
       SQS_ENDPOINT: http://ministack:4566
       AWS_REGION: us-east-1
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
     depends_on:
       ministack:
+        condition: service_healthy
+
+  migrate:
+    build: .
+    command: ["bun", "run", "migrate"]
+    environment:
+      DATABASE_URL: postgresql://jungle:jungle@postgres:5432/jungle
+    depends_on:
+      postgres:
         condition: service_healthy
 
   app:
@@ -56,6 +66,8 @@ services:
       postgres:
         condition: service_healthy
       queue-init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
     stop_grace_period: 30s
 

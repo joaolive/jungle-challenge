@@ -41,5 +41,6 @@ As garantias eliminatórias e os testes de corrida/falha têm prioridade sobre a
 
 ## Dependências práticas
 
-- O ambiente atual tem Node e Docker, mas não tem `bun` no PATH; o setup deverá usar Bun em container ou instalar Bun localmente antes dos testes.
-- O diretório contém um `.git` vazio e `git status` informa que não é um repositório; os commits começam após inicializar o repositório ou conectar um remoto existente.
+- Bun 1.x está disponível na imagem da aplicação. A execução local fora do container é opcional.
+- O repositório Git está conectado ao remoto e os incrementos são enviados à branch `main`.
+- O Compose aplica migrations antes de iniciar a aplicação e executa PostgreSQL e MiniStack para os testes de integração.

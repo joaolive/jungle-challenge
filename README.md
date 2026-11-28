@@ -4,7 +4,7 @@ Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/di
 
 ## Estado atual
 
-O primeiro incremento prepara NestJS, TypeScript estrito, Bun e Docker Compose com PostgreSQL e três filas SQS no MiniStack. API financeira, migrations e workers entram nos próximos incrementos. O app ainda não expõe endpoints.
+NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API financeira e os workers entram nos próximos incrementos. O app ainda não expõe endpoints.
 
 ## Requisitos
 
@@ -18,9 +18,10 @@ docker compose up --build -d
 docker compose ps
 docker compose exec app bun run typecheck
 docker compose exec app bun run check:dependencies
+docker compose exec app bun test
 ```
 
-O último comando verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. A inicialização das filas é idempotente. Para acompanhar logs ou encerrar:
+O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem um schema descartável no PostgreSQL local. A inicialização das filas é idempotente. Para acompanhar logs ou encerrar:
 
 ```sh
 docker compose logs -f app queue-init
@@ -31,4 +32,4 @@ Para desenvolvimento fora do container, copie `.env.example` para `.env`, execut
 
 ## Próximos incrementos
 
-Domínio monetário, schema com constraints, API, idempotência, inbox/outbox, testes de concorrência e observabilidade seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
+API, idempotência persistida, inbox/outbox, testes de concorrência e observabilidade seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
