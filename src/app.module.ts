@@ -7,10 +7,17 @@ import { GetWallet } from './application/get-wallet';
 import { ReconcileWallet } from './application/reconcile-wallet';
 import { ListLedger } from './application/list-ledger';
 import { HealthController } from './infrastructure/http/health.controller';
+import { WagerController } from './infrastructure/http/wager.controller';
+import { ProcessWager } from './application/process-wager';
 
 @Module({
-  imports: [MikroOrmModule.forRoot(mikroOrmConfig)],
-  controllers: [WalletController, HealthController],
-  providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger],
+  imports: [MikroOrmModule.forRootAsync({
+    useFactory: () => ({
+      ...mikroOrmConfig,
+      clientUrl: process.env.DATABASE_URL ?? 'postgresql://jungle:jungle@localhost:5432/jungle',
+    }),
+  })],
+  controllers: [WalletController, HealthController, WagerController],
+  providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager],
 })
 export class AppModule {}

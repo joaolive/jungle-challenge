@@ -1,0 +1,252 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { Migrator } from '@mikro-orm/migrations';
+import { MikroORM } from '@mikro-orm/postgresql';
+import { INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { Client } from 'pg';
+
+const baseUrl = new URL(process.env.TEST_DATABASE_URL
+  ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
+const databaseName = `test_wager_${randomUUID().replaceAll('-', '')}`;
+const adminUrl = new URL(baseUrl);
+adminUrl.pathname = '/postgres';
+const testUrl = new URL(baseUrl);
+testUrl.pathname = `/${databaseName}`;
+const playerId = randomUUID();
+let admin: Client;
+let app: INestApplication;
+let apiUrl: string;
+let walletId: string;
+
+beforeAll(async () => {
+  if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
+    throw new Error('Integration tests require a local PostgreSQL instance');
+  }
+  admin = new Client({ connectionString: adminUrl.toString() });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE "${databaseName}"`);
+  const orm = await MikroORM.init({
+    clientUrl: testUrl.toString(), entities: [],
+    discovery: { warnWhenNoEntities: false }, extensions: [Migrator],
+    migrations: { path: './migrations', pathTs: './migrations', snapshot: false },
+  });
+  try {
+    await orm.migrator.up();
+  } finally {
+    await orm.close(true);
+  }
+  process.env.DATABASE_URL = testUrl.toString();
+  const { AppModule } = await import('../../app.module');
+  app = await NestFactory.create(AppModule, { logger: false });
+  await app.listen(0, '127.0.0.1');
+  const address = app.getHttpServer().address() as { port: number };
+  apiUrl = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${apiUrl}/wallets`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ playerId, initialBalance: { amount: '100.00', currency: 'BRL' } }),
+  });
+  if (response.status !== 201) throw new Error('Wallet fixture failed');
+  walletId = (await response.json() as { id: string }).id;
+});
+
+afterAll(async () => {
+  if (app) await app.close();
+  if (admin) {
+    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+    await admin.end();
+  }
+});
+
+function wager(externalTransactionId: string, amount = '80.00'): Record<string, unknown> {
+  return {
+    providerId: 'provider-1', externalTransactionId, playerId, walletId,
+    roundId: 'round-1', gameId: 'game-1', kind: 'BET',
+    money: { amount, currency: 'BRL' },
+  };
+}
+
+async function submit(body: object, key: string): Promise<Response> {
+  return fetch(`${apiUrl}/wagering/transactions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(body),
+  });
+}
+
+describe('wager HTTP API', () => {
+  test('two BETs of 80 against 100 leave one debit and balance 20', async () => {
+    const first = await submit(wager('bet-1'), 'key-1');
+    const second = await submit(wager('bet-2'), 'key-2');
+    const firstBody = await first.json() as { status: string; balance: { amount: string } };
+    const secondBody = await second.json() as { status: string; failureCode: string };
+
+    expect(first.status).toBe(201);
+    expect(firstBody.status).toBe('PROCESSED');
+    expect(firstBody.balance.amount).toBe('20.00');
+    expect(second.status).toBe(422);
+    expect(secondBody.status).toBe('REJECTED');
+    expect(secondBody.failureCode).toBe('INSUFFICIENT_FUNDS');
+
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const result = await db.query<{ balance_cents: string; debits: string }>(`
+        select w.balance_cents::text,
+          (select count(*)::text from wallet_ledger_entries
+            where wallet_id = w.id and direction = 'DEBIT') as debits
+        from wallets w where w.id = $1`, [walletId]);
+      expect(result.rows[0]).toEqual({ balance_cents: '2000', debits: '1' });
+    } finally {
+      await db.end();
+    }
+  });
+
+  test('replays the original result and rejects key or external-ID conflicts', async () => {
+    const replay = await submit(wager('bet-1'), 'key-1');
+    const conflictingKey = await submit({
+      ...wager('bet-other'), walletId: randomUUID(),
+    }, 'key-1');
+    const conflictingExternal = await submit(wager('bet-1'), 'another-key');
+    const rejectedReplay = await submit(wager('bet-2'), 'key-2');
+
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({
+      status: 'PROCESSED', balance: { amount: '20.00' }, idempotentReplay: true,
+    });
+    expect(conflictingKey.status).toBe(409);
+    expect((await conflictingKey.json() as { code: string }).code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(conflictingExternal.status).toBe(409);
+    expect((await conflictingExternal.json() as { code: string }).code)
+      .toBe('EXTERNAL_TRANSACTION_CONFLICT');
+    expect(rejectedReplay.status).toBe(422);
+    expect(await rejectedReplay.json()).toMatchObject({
+      failureCode: 'INSUFFICIENT_FUNDS', balance: { amount: '20.00' },
+      idempotentReplay: true,
+    });
+  });
+
+  test('WIN and LOSS use the same transaction path, but LOSS adds no ledger', async () => {
+    const win = await submit({ ...wager('win-1', '10.00'), kind: 'WIN' }, 'win-key-1');
+    const loss = await submit({ ...wager('loss-1', '0.00'), kind: 'LOSS' }, 'loss-key-1');
+
+    expect(win.status).toBe(201);
+    expect(await win.json()).toMatchObject({ status: 'PROCESSED', balance: { amount: '30.00' } });
+    expect(loss.status).toBe(201);
+    expect(await loss.json()).toMatchObject({ status: 'PROCESSED', balance: { amount: '30.00' } });
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const result = await db.query<{ version: number; count: string }>(`
+        select w.version, (select count(*)::text from wallet_ledger_entries
+          where wallet_id = w.id) as count from wallets w where w.id = $1`, [walletId]);
+      expect(result.rows[0]).toEqual({ version: 3, count: '3' });
+    } finally {
+      await db.end();
+    }
+  });
+
+  test('REFUND and ROLLBACK reverse only the referenced processed amount', async () => {
+    const refund = await submit({
+      ...wager('refund-1'), kind: 'REFUND', referenceExternalTransactionId: 'bet-1',
+    }, 'refund-key-1');
+    const rollback = await submit({
+      ...wager('rollback-1'), kind: 'ROLLBACK', referenceExternalTransactionId: 'refund-1',
+    }, 'rollback-key-1');
+
+    expect(refund.status).toBe(201);
+    expect(await refund.json()).toMatchObject({
+      status: 'PROCESSED', balance: { amount: '110.00' },
+    });
+    expect(rollback.status).toBe(201);
+    expect(await rollback.json()).toMatchObject({
+      status: 'PROCESSED', balance: { amount: '30.00' },
+    });
+    const replay = await submit(wager('bet-1'), 'key-1');
+    expect(await replay.json()).toMatchObject({ balance: { amount: '20.00' } });
+  });
+
+  test('persists an out-of-order REFUND as pending without changing the wallet', async () => {
+    const response = await submit({
+      ...wager('refund-late'), kind: 'REFUND', referenceExternalTransactionId: 'bet-late',
+    }, 'refund-late-key');
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      status: 'PENDING_REFERENCE', idempotentReplay: false,
+    });
+    const wallet = await fetch(`${apiUrl}/wallets/${walletId}`);
+    expect(await wallet.json()).toMatchObject({ balance: { amount: '30.00' } });
+  });
+
+  test('50 parallel replays create one transaction and no extra ledger', async () => {
+    const payload = { ...wager('loss-parallel', '0.00'), kind: 'LOSS' };
+    const responses = await Promise.all(Array.from({ length: 50 }, () =>
+      submit(payload, 'parallel-key')));
+    const bodies = await Promise.all(responses.map(async (response) =>
+      response.json() as Promise<{ transactionId: string; idempotentReplay: boolean }>));
+
+    expect(responses.filter((response) => response.status === 201)).toHaveLength(1);
+    expect(responses.filter((response) => response.status === 200)).toHaveLength(49);
+    expect(new Set(bodies.map((body) => body.transactionId)).size).toBe(1);
+    expect(bodies.filter((body) => body.idempotentReplay)).toHaveLength(49);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const count = await db.query<{ count: string }>(
+        "select count(*) from wager_transactions where idempotency_key = 'parallel-key'",
+      );
+      expect(count.rows[0]?.count).toBe('1');
+    } finally {
+      await db.end();
+    }
+  });
+
+  test('two app instances serialize competing BETs on one wallet', async () => {
+    const secondPlayerId = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: secondPlayerId,
+        initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const secondWalletId = (await opening.json() as { id: string }).id;
+    const { AppModule } = await import('../../app.module');
+    const otherApp = await NestFactory.create(AppModule, { logger: false });
+    await otherApp.listen(0, '127.0.0.1');
+    try {
+      const address = otherApp.getHttpServer().address() as { port: number };
+      const otherUrl = `http://127.0.0.1:${address.port}`;
+      const base = {
+        providerId: 'provider-1', playerId: secondPlayerId,
+        walletId: secondWalletId, roundId: 'round-2', gameId: 'game-1',
+        kind: 'BET', money: { amount: '80.00', currency: 'BRL' },
+      };
+      const call = (url: string, externalTransactionId: string) =>
+        fetch(`${url}/wagering/transactions`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json',
+            'Idempotency-Key': externalTransactionId },
+          body: JSON.stringify({ ...base, externalTransactionId }),
+        });
+      const [first, second] = await Promise.all([
+        call(apiUrl, 'competing-1'), call(otherUrl, 'competing-2'),
+      ]);
+      expect([first.status, second.status].sort()).toEqual([201, 422]);
+      const db = new Client({ connectionString: testUrl.toString() });
+      await db.connect();
+      try {
+        const final = await db.query<{ balance_cents: string; debits: string }>(`
+          select w.balance_cents::text,
+            (select count(*)::text from wallet_ledger_entries
+              where wallet_id = w.id and direction = 'DEBIT') as debits
+          from wallets w where w.id = $1`, [secondWalletId]);
+        expect(final.rows[0]).toEqual({ balance_cents: '2000', debits: '1' });
+      } finally {
+        await db.end();
+      }
+    } finally {
+      await otherApp.close();
+    }
+  });
+});

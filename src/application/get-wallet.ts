@@ -5,7 +5,7 @@ import { Wallet } from '../domain/wallet';
 
 export class WalletNotFoundError extends Error {}
 
-interface WalletRow {
+export interface WalletRow {
   id: string;
   player_id: string;
   currency: string;
