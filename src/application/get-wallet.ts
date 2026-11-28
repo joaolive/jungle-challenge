@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/core';
 import { Money, MoneyProps } from '../domain/money';
 import { Wallet } from '../domain/wallet';
+import { FinancialRepository } from './financial-repository';
 
 export class WalletNotFoundError extends Error {}
 
@@ -40,14 +41,15 @@ export function walletView(wallet: Wallet): WalletView {
 
 @Injectable()
 export class GetWallet {
-  constructor(@Inject(MikroORM) private readonly orm: MikroORM) {}
+  constructor(
+    @Inject(MikroORM) private readonly orm: MikroORM,
+    @Inject(FinancialRepository) private readonly repository: FinancialRepository,
+  ) {}
 
   async execute(id: string): Promise<WalletView> {
     const em = this.orm.em.fork();
-    const rows = await em.getConnection().execute<WalletRow>(
-      'select * from wallets where id = ?', [id], 'all', em.getTransactionContext(),
-    ) as WalletRow[];
-    if (rows.length === 0) throw new WalletNotFoundError('Wallet not found');
-    return walletView(walletFromRow(rows[0]!));
+    const wallet = await this.repository.wallet(em, id);
+    if (!wallet) throw new WalletNotFoundError('Wallet not found');
+    return walletView(wallet);
   }
 }

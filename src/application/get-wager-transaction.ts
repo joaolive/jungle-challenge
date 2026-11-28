@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/core';
 import { MoneyProps } from '../domain/money';
 import { WagerKind, WagerStatus, WagerTransaction } from '../domain/wager-transaction';
-import { WagerRow, wagerFromRow } from './process-wager';
+import { FinancialRepository } from './financial-repository';
 
 export class TransactionNotFoundError extends Error {}
 
@@ -48,27 +48,22 @@ function view(transaction: WagerTransaction): WagerTransactionView {
 
 @Injectable()
 export class GetWagerTransaction {
-  constructor(@Inject(MikroORM) private readonly orm: MikroORM) {}
+  constructor(
+    @Inject(MikroORM) private readonly orm: MikroORM,
+    @Inject(FinancialRepository) private readonly repository: FinancialRepository,
+  ) {}
 
   async byId(id: string): Promise<WagerTransactionView> {
     const em = this.orm.em.fork();
-    const rows = await em.getConnection().execute<WagerRow>(
-      `select t.*, w.currency as wallet_currency
-       from wager_transactions t join wallets w on w.id = t.wallet_id
-       where t.id = ?`, [id], 'all',
-      em.getTransactionContext()) as WagerRow[];
-    if (rows.length === 0) throw new TransactionNotFoundError('Transaction not found');
-    return view(wagerFromRow(rows[0]!));
+    const transaction = await this.repository.wagerById(em, id);
+    if (!transaction) throw new TransactionNotFoundError('Transaction not found');
+    return view(transaction);
   }
 
   async byExternal(providerId: string, externalId: string): Promise<WagerTransactionView> {
     const em = this.orm.em.fork();
-    const rows = await em.getConnection().execute<WagerRow>(`
-      select t.*, w.currency as wallet_currency
-      from wager_transactions t join wallets w on w.id = t.wallet_id
-      where t.provider_id = ? and t.external_transaction_id = ?`,
-    [providerId, externalId], 'all', em.getTransactionContext()) as WagerRow[];
-    if (rows.length === 0) throw new TransactionNotFoundError('Transaction not found');
-    return view(wagerFromRow(rows[0]!));
+    const transaction = await this.repository.wagerByExternal(em, providerId, externalId);
+    if (!transaction) throw new TransactionNotFoundError('Transaction not found');
+    return view(transaction);
   }
 }

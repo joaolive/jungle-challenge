@@ -1,21 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { MikroORM } from '@mikro-orm/core';
-import { Money, MoneyProps } from '../domain/money';
+import { MoneyProps } from '../domain/money';
 import { GetWallet } from './get-wallet';
+import { FinancialRepository } from './financial-repository';
 
 export class InvalidLedgerCursorError extends Error {}
-
-interface LedgerRow {
-  id: string;
-  transaction_id: string;
-  direction: 'CREDIT' | 'DEBIT';
-  amount_cents: string;
-  balance_before_cents: string;
-  balance_after_cents: string;
-  currency: string;
-  wallet_version: number;
-  created_at: Date | string;
-}
 
 export interface LedgerItem {
   id: string;
@@ -58,6 +47,7 @@ export class ListLedger {
   constructor(
     @Inject(MikroORM) private readonly orm: MikroORM,
     private readonly getWallet: GetWallet,
+    @Inject(FinancialRepository) private readonly repository: FinancialRepository,
   ) {}
 
   async execute(walletId: string, limitText?: string, cursorText?: string): Promise<LedgerPage> {
@@ -69,29 +59,22 @@ export class ListLedger {
     }
     const cursor = cursorText === undefined ? null : decodeCursor(cursorText, walletId);
     const em = this.orm.em.fork();
-    const rows = await em.getConnection().execute<LedgerRow>(`
-      select * from wallet_ledger_entries
-      where wallet_id = ?
-      ${cursor === null ? '' : 'and (created_at, id) < (?, ?::uuid)'}
-      order by created_at desc, id desc limit ?`,
-    cursor === null ? [walletId, limit + 1]
-      : [walletId, cursor.createdAt, cursor.id, limit + 1],
-    'all', em.getTransactionContext()) as LedgerRow[];
-    const selected = rows.slice(0, limit);
+    const entries = await this.repository.ledgerPage(em, walletId, limit + 1, cursor);
+    const selected = entries.slice(0, limit);
     return {
-      items: selected.map((row) => ({
-        id: row.id,
-        transactionId: row.transaction_id,
-        direction: row.direction,
-        amount: Money.fromCents(row.amount_cents, row.currency).toJSON(),
-        balanceBefore: Money.fromCents(row.balance_before_cents, row.currency).toJSON(),
-        balanceAfter: Money.fromCents(row.balance_after_cents, row.currency).toJSON(),
-        walletVersion: row.wallet_version,
-        createdAt: new Date(row.created_at).toISOString(),
+      items: selected.map((entry) => ({
+        id: entry.id,
+        transactionId: entry.transactionId,
+        direction: entry.direction,
+        amount: entry.amount.toJSON(),
+        balanceBefore: entry.balanceBefore.toJSON(),
+        balanceAfter: entry.balanceAfter.toJSON(),
+        walletVersion: entry.walletVersion,
+        createdAt: entry.createdAt,
       })),
-      nextCursor: rows.length > limit ? Buffer.from(JSON.stringify({
+      nextCursor: entries.length > limit ? Buffer.from(JSON.stringify({
         walletId,
-        createdAt: new Date(selected[selected.length - 1]!.created_at).toISOString(),
+        createdAt: selected[selected.length - 1]!.createdAt,
         id: selected[selected.length - 1]!.id,
       })).toString('base64url') : null,
     };

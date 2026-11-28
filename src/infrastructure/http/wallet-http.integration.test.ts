@@ -7,6 +7,7 @@ import { INestApplication } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { Client } from 'pg';
 import { configureHttp } from './configure-http';
+import { WalletRecord } from '../persistence/financial-records';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
   ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
@@ -118,6 +119,21 @@ describe('wallet HTTP API', () => {
     } finally {
       await db.end();
     }
+  });
+
+  test('MikroORM reads exact wallet cents above JavaScript safe integer precision', async () => {
+    const response = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: randomUUID(),
+        initialBalance: { amount: '90071992547410.00', currency: 'BRL' },
+      }),
+    });
+    expect(response.status).toBe(201);
+    const opened = await response.json() as { id: string };
+    const record = await app.get(MikroORM).em.fork().findOne(WalletRecord, opened.id);
+    expect(record?.balanceCents).toBe('9007199254741000');
+    expect(record?.currency).toBe('BRL');
   });
 
   test('returns a structured conflict for a second wallet in the same currency', async () => {

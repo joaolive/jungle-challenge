@@ -20,6 +20,8 @@ import { MetricsRegistry } from './infrastructure/observability/metrics-registry
 import { MetricsController } from './infrastructure/http/metrics.controller';
 import { StructuredLogger } from './infrastructure/observability/structured-logger';
 import { ProviderIdentityGuard } from './infrastructure/http/provider-identity.guard';
+import { FinancialRepository } from './application/financial-repository';
+import { PostgresFinancialRepository } from './infrastructure/persistence/postgres-financial-repository';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -33,6 +35,7 @@ import { ProviderIdentityGuard } from './infrastructure/http/provider-identity.g
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
     OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller,
-    MetricsRegistry, StructuredLogger, ProviderIdentityGuard],
+    MetricsRegistry, StructuredLogger, ProviderIdentityGuard,
+    { provide: FinancialRepository, useClass: PostgresFinancialRepository }],
 })
 export class AppModule {}
