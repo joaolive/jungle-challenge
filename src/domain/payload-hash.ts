@@ -30,6 +30,12 @@ export function hashWagerPayload(payload: WagerPayload): string {
   return createHash('sha256').update(canonicalJson(business), 'utf8').digest('hex');
 }
 
+export function hashInboxPayload(payload: WagerPayload, idempotencyKey: string): string {
+  return createHash('sha256').update(canonicalJson({
+    idempotencyKey, businessHash: hashWagerPayload(payload),
+  }), 'utf8').digest('hex');
+}
+
 function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;

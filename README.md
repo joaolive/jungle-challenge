@@ -38,4 +38,4 @@ Para desenvolvimento fora do container, copie `.env.example` para `.env`, execut
 
 ## Próximos incrementos
 
-Consumidor SQS com inbox, testes de falha e observabilidade seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
+O caso de uso financeiro já registra a inbox na mesma transação SQL quando recebe um contexto de entrega SQS. Consumidor SQS, testes de falha e observabilidade seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.

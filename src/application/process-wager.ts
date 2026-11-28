@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { EntityManager, MikroORM, UniqueConstraintViolationException } from '@mikro-orm/core';
 import { randomUUID } from 'node:crypto';
 import { Money, MoneyProps } from '../domain/money';
-import { hashWagerPayload, WagerPayload } from '../domain/payload-hash';
+import { hashInboxPayload, hashWagerPayload, WagerPayload } from '../domain/payload-hash';
 import { settleWager } from '../domain/settle-wager';
 import { WalletLedgerEntry } from '../domain/wallet-ledger-entry';
 import { WagerTransaction, WagerTransactionState, WagerStatus } from '../domain/wager-transaction';
@@ -12,11 +12,13 @@ import { WalletNotFoundError, WalletRow, walletFromRow } from './get-wallet';
 
 export class IdempotencyConflictError extends Error {}
 export class ExternalTransactionConflictError extends Error {}
+export class InboxMessageConflictError extends Error {}
 
 export interface ProcessWagerInput {
   payload: WagerPayload;
   idempotencyKey: string;
   correlationId: string;
+  delivery?: { consumerName: string; messageId: string };
 }
 
 export interface ProcessWagerResult {
@@ -100,13 +102,15 @@ export class ProcessWager {
 
   async execute(input: ProcessWagerInput): Promise<ProcessWagerResult> {
     const hash = hashWagerPayload(input.payload);
-    const preexisting = await this.findExisting(this.orm.em.fork(), input, hash);
+    const preexisting = input.delivery ? null
+      : await this.findExisting(this.orm.em.fork(), input, hash);
     if (preexisting) return preexisting;
 
     try {
       return await this.orm.em.fork().transactional(async (em) => {
         const connection = em.getConnection();
         const context = em.getTransactionContext();
+        if (input.delivery) await this.recordInbox(em, input);
         const rows = await connection.execute<WalletRow>(
           'select * from wallets where id = ? for update',
           [input.payload.walletId], 'all', context) as WalletRow[];
@@ -207,9 +211,33 @@ export class ProcessWager {
         || (typeof error === 'object' && error !== null && 'code' in error
           && error.code === '23505')) {
         const existing = await this.findExisting(this.orm.em.fork(), input, hash);
-        if (existing) return existing;
+        if (existing) {
+          if (input.delivery) {
+            await this.orm.em.fork().transactional((em) => this.recordInbox(em, input));
+          }
+          return existing;
+        }
       }
       throw error;
+    }
+  }
+
+  private async recordInbox(em: EntityManager, input: ProcessWagerInput): Promise<void> {
+    const delivery = input.delivery;
+    if (!delivery) return;
+    const connection = em.getConnection();
+    const context = em.getTransactionContext();
+    const hash = hashInboxPayload(input.payload, input.idempotencyKey);
+    await connection.execute(`insert into inbox_messages
+      (consumer_name, message_id, payload_hash)
+      values (?, ?, ?) on conflict (consumer_name, message_id) do nothing`,
+    [delivery.consumerName, delivery.messageId, hash], 'run', context);
+    const rows = await connection.execute<{ payload_hash: string }>(`
+      select payload_hash from inbox_messages
+      where consumer_name = ? and message_id = ?`,
+    [delivery.consumerName, delivery.messageId], 'all', context) as Array<{ payload_hash: string }>;
+    if (rows[0]?.payload_hash !== hash) {
+      throw new InboxMessageConflictError('SQS message ID has a different payload');
     }
   }
 

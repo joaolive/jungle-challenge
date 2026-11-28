@@ -6,6 +6,8 @@ import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
 import { RetryPendingReference } from '../../application/retry-pending-reference';
+import { InboxMessageConflictError, ProcessWager } from '../../application/process-wager';
+import { WalletNotFoundError } from '../../application/get-wallet';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
   ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
@@ -419,6 +421,69 @@ describe('wager HTTP API', () => {
       await workerApp.close();
       process.env.PENDING_WORKER_ENABLED = '0';
       delete process.env.PENDING_WORKER_POLL_MS;
+    }
+  });
+
+  test('SQS delivery commits inbox with one financial effect and detects message ID conflicts', async () => {
+    const service = app.get(ProcessWager);
+    const messageId = `msg-${randomUUID()}`;
+    const payload = {
+      providerId: 'provider-1', externalTransactionId: `inbox-${randomUUID()}`,
+      playerId, walletId, roundId: 'round-inbox', gameId: 'game-1',
+      kind: 'WIN' as const, money: { amount: '1.00', currency: 'BRL' },
+    };
+    const input = {
+      payload, idempotencyKey: `key-${randomUUID()}`,
+      correlationId: randomUUID(),
+      delivery: { consumerName: 'wager-transactions', messageId },
+    };
+    const first = await service.execute(input);
+    const replay = await service.execute(input);
+    expect(first.status).toBe('PROCESSED');
+    expect(replay).toMatchObject({
+      transactionId: first.transactionId, idempotentReplay: true,
+    });
+    expect(service.execute({
+      ...input, payload: { ...payload, money: { amount: '2.00', currency: 'BRL' } },
+    })).rejects.toBeInstanceOf(InboxMessageConflictError);
+
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const counts = await db.query<{
+        inbox: string; ledger: string; outbox: string;
+      }>(`select
+        (select count(*)::text from inbox_messages where message_id = $1) as inbox,
+        (select count(*)::text from wallet_ledger_entries where transaction_id = $2) as ledger,
+        (select count(*)::text from outbox_messages
+          where payload->'data'->>'transactionId' = $2::text) as outbox`,
+      [messageId, first.transactionId]);
+      expect(counts.rows[0]).toEqual({ inbox: '1', ledger: '1', outbox: '2' });
+    } finally {
+      await db.end();
+    }
+  });
+
+  test('failed SQS delivery rolls back its inbox row', async () => {
+    const messageId = `msg-${randomUUID()}`;
+    const input = {
+      payload: {
+        providerId: 'provider-1', externalTransactionId: `missing-${randomUUID()}`,
+        playerId, walletId: randomUUID(), roundId: 'round-inbox', gameId: 'game-1',
+        kind: 'BET' as const, money: { amount: '1.00', currency: 'BRL' },
+      },
+      idempotencyKey: `key-${randomUUID()}`, correlationId: randomUUID(),
+      delivery: { consumerName: 'wager-transactions', messageId },
+    };
+    expect(app.get(ProcessWager).execute(input)).rejects.toBeInstanceOf(WalletNotFoundError);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const result = await db.query<{ count: string }>(
+        'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
+      expect(result.rows[0]?.count).toBe('0');
+    } finally {
+      await db.end();
     }
   });
 });
