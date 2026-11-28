@@ -1,0 +1,10 @@
+node_modules
+dist
+coverage
+.git
+.agents
+.aws
+.codex
+.spec
+.env
+*.log

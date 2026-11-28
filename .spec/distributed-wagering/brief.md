@@ -8,7 +8,7 @@ Construir do zero, em dois dias, um serviço que aceite operações de aposta po
 
 ## Objetivo
 
-Entregar um projeto executável por Docker Compose, verificável com PostgreSQL e LocalStack reais, com domínio encapsulado, API, workers, migrations, testes e documentação. O fluxo será dividido em commits pequenos, cada um com um resultado observável e um critério de aceite.
+Entregar um projeto executável por Docker Compose, verificável com PostgreSQL e MiniStack reais, com domínio encapsulado, API, workers, migrations, testes e documentação. O fluxo será dividido em commits pequenos, cada um com um resultado observável e um critério de aceite.
 
 ## Fora de escopo nesta entrega
 

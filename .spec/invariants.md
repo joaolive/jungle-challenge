@@ -24,7 +24,7 @@ Fonte: `desafio.md`. Ainda não há código; os locais de implementação serão
 
 ## Convenções arquiteturais propostas
 
-- TypeScript estrito, Bun 1.x, NestJS, MikroORM, PostgreSQL e SQS em LocalStack; Compose para desenvolvimento e testes.
+- TypeScript estrito, Bun 1.x, NestJS, MikroORM, PostgreSQL e SQS em MiniStack; Compose para desenvolvimento e testes.
 - Entidades de domínio sem dependência de NestJS/ORM. Factories `create`/`open` e `rehydrate` distinguem criação de reconstrução.
 - Migrations SQL versionadas com `up` e `down`; nenhuma garantia financeira depende só de validação em memória.
 - Logs JSON sem payload financeiro completo; identificadores de correlação são propagados de HTTP/SQS até eventos.
