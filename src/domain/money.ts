@@ -36,6 +36,13 @@ export class Money {
     return Money.from({ amount: '0.00', currency });
   }
 
+  static fromCents(cents: string, currency: string): Money {
+    if (!/^-?(0|[1-9]\d*)$/.test(cents) || !/^[A-Z]{3}$/.test(currency)) {
+      throw new InvalidMoneyError('Invalid persisted money');
+    }
+    return Money.checked(BigInt(cents), currency);
+  }
+
   add(other: Money): Money {
     this.assertSameCurrency(other);
     return Money.checked(this.cents + other.cents, this.currency);

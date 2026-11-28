@@ -81,4 +81,12 @@ describe('Money', () => {
 
     expect(() => maximum.add(cent)).toThrow(MoneyOverflowError);
   });
+
+  test('rehydrates exact PostgreSQL bigint cents without floating point', () => {
+    expect(Money.fromCents('10001', 'BRL').toJSON().amount).toBe('100.01');
+    expect(Money.fromCents('-1', 'BRL').toJSON().amount).toBe('-0.01');
+    expect(() => Money.fromCents('1.5', 'BRL')).toThrow();
+    expect(() => Money.fromCents('9223372036854775808', 'BRL'))
+      .toThrow(MoneyOverflowError);
+  });
 });
