@@ -10,6 +10,8 @@ import { HealthController } from './infrastructure/http/health.controller';
 import { ProviderWagerController, WagerController } from './infrastructure/http/wager.controller';
 import { ProcessWager } from './application/process-wager';
 import { GetWagerTransaction } from './application/get-wager-transaction';
+import { RetryPendingReference } from './application/retry-pending-reference';
+import { PendingReferencePoller } from './infrastructure/workers/pending-reference-poller';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -20,6 +22,6 @@ import { GetWagerTransaction } from './application/get-wager-transaction';
   })],
   controllers: [WalletController, HealthController, WagerController, ProviderWagerController],
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
-    GetWagerTransaction],
+    GetWagerTransaction, RetryPendingReference, PendingReferencePoller],
 })
 export class AppModule {}

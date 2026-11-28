@@ -4,7 +4,7 @@ Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/di
 
 ## Estado atual
 
-NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API abre e consulta wallets, lista o ledger com cursor e reconcilia o saldo a partir de um snapshot consistente. `POST /wagering/transactions` processa `BET`, `WIN`, `LOSS`, `REFUND` e `ROLLBACK` com idempotência persistida, lock da wallet, ledger e outbox atômicos. O worker de referências e a integração de mensagens entram nos próximos incrementos.
+NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API abre e consulta wallets, lista o ledger com cursor e reconcilia o saldo a partir de um snapshot consistente. `POST /wagering/transactions` processa `BET`, `WIN`, `LOSS`, `REFUND` e `ROLLBACK` com idempotência persistida, lock da wallet, ledger e outbox atômicos. Referências fora de ordem são retomadas por um worker com backoff e prazo de 24 horas. A integração SQS entra no próximo incremento.
 
 ## Requisitos
 

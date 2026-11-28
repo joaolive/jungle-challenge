@@ -5,6 +5,7 @@ import { MikroORM } from '@mikro-orm/postgresql';
 import { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
+import { RetryPendingReference } from '../../application/retry-pending-reference';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
   ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
@@ -19,6 +20,7 @@ let app: INestApplication;
 let apiUrl: string;
 let walletId: string;
 let firstTransactionId: string;
+const previousWorkerEnabled = process.env.PENDING_WORKER_ENABLED;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -38,6 +40,7 @@ beforeAll(async () => {
     await orm.close(true);
   }
   process.env.DATABASE_URL = testUrl.toString();
+  process.env.PENDING_WORKER_ENABLED = '0';
   const { AppModule } = await import('../../app.module');
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0, '127.0.0.1');
@@ -53,6 +56,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (app) await app.close();
+  if (previousWorkerEnabled === undefined) delete process.env.PENDING_WORKER_ENABLED;
+  else process.env.PENDING_WORKER_ENABLED = previousWorkerEnabled;
   if (admin) {
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
     await admin.end();
@@ -269,5 +274,147 @@ describe('wager HTTP API', () => {
     expect(await byExternal.json()).toMatchObject({ transactionId: firstTransactionId });
     expect(missing.status).toBe(404);
     expect((await missing.json() as { code: string }).code).toBe('TRANSACTION_NOT_FOUND');
+  });
+
+  test('retries an out-of-order REFUND after its BET commits', async () => {
+    const latePlayerId = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: latePlayerId,
+        initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const lateWalletId = (await opening.json() as { id: string }).id;
+    const base = {
+      providerId: 'provider-1', playerId: latePlayerId, walletId: lateWalletId,
+      roundId: 'round-late', gameId: 'game-1',
+      money: { amount: '80.00', currency: 'BRL' },
+    };
+    const pending = await submit({
+      ...base, externalTransactionId: 'refund-before-bet', kind: 'REFUND',
+      referenceExternalTransactionId: 'bet-after',
+    }, 'refund-before-key');
+    expect(pending.status).toBe(202);
+    const bet = await submit({
+      ...base, externalTransactionId: 'bet-after', kind: 'BET',
+    }, 'bet-after-key');
+    expect(bet.status).toBe(201);
+
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1, next_attempt_at = now() - interval '1 second'
+        where idempotency_key = 'refund-before-key'`);
+    } finally {
+      await db.end();
+    }
+    const processed = await app.get(RetryPendingReference).runDueOnce();
+    expect(processed).toBe(1);
+    const after = await fetch(`${apiUrl}/providers/provider-1/wagering/transactions/refund-before-bet`);
+    expect(await after.json()).toMatchObject({
+      status: 'PROCESSED', balance: { amount: '100.00' },
+    });
+    const wallet = await fetch(`${apiUrl}/wallets/${lateWalletId}`);
+    expect(await wallet.json()).toMatchObject({ balance: { amount: '100.00' }, version: 3 });
+  });
+
+  test('rejects a pending REFUND after its reference is rejected', async () => {
+    const bet = await submit(wager('bet-late'), 'bet-late-key');
+    expect(bet.status).toBe(422);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1, next_attempt_at = now() - interval '1 second'
+        where idempotency_key = 'refund-late-key'`);
+    } finally {
+      await db.end();
+    }
+    expect(await app.get(RetryPendingReference).runDueOnce()).toBe(1);
+    const after = await fetch(`${apiUrl}/providers/provider-1/wagering/transactions/refund-late`);
+    expect(await after.json()).toMatchObject({
+      status: 'REJECTED', failureCode: 'REFERENCE_NOT_PROCESSED',
+      balance: { amount: '30.00' },
+    });
+  });
+
+  test('expires a reference that never arrived', async () => {
+    const pending = await submit({
+      ...wager('refund-expired'), kind: 'REFUND',
+      referenceExternalTransactionId: 'missing-forever',
+    }, 'refund-expired-key');
+    expect(pending.status).toBe(202);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1,
+          next_attempt_at = now() - interval '1 second',
+          expires_at = now() - interval '1 second'
+        where idempotency_key = 'refund-expired-key'`);
+    } finally {
+      await db.end();
+    }
+    expect(await app.get(RetryPendingReference).runDueOnce()).toBe(1);
+    const after = await fetch(`${apiUrl}/providers/provider-1/wagering/transactions/refund-expired`);
+    expect(await after.json()).toMatchObject({
+      status: 'REJECTED', failureCode: 'REFERENCE_NOT_FOUND',
+    });
+  });
+
+  test('automatic worker resumes a due reference without manual invocation', async () => {
+    const player = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: player, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const targetWalletId = (await opening.json() as { id: string }).id;
+    const base = {
+      providerId: 'provider-1', playerId: player, walletId: targetWalletId,
+      roundId: 'round-auto', gameId: 'game-1',
+      money: { amount: '80.00', currency: 'BRL' },
+    };
+    const refund = await submit({
+      ...base, externalTransactionId: 'auto-refund', kind: 'REFUND',
+      referenceExternalTransactionId: 'auto-bet',
+    }, 'auto-refund-key');
+    expect(refund.status).toBe(202);
+    const bet = await submit({ ...base, externalTransactionId: 'auto-bet', kind: 'BET' },
+      'auto-bet-key');
+    expect(bet.status).toBe(201);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1, next_attempt_at = now() - interval '1 second'
+        where idempotency_key = 'auto-refund-key'`);
+    } finally {
+      await db.end();
+    }
+
+    process.env.PENDING_WORKER_ENABLED = '1';
+    process.env.PENDING_WORKER_POLL_MS = '50';
+    const { AppModule } = await import('../../app.module');
+    const workerApp = await NestFactory.create(AppModule, { logger: false });
+    await workerApp.init();
+    try {
+      let status = '';
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        const response = await fetch(`${apiUrl}/providers/provider-1/wagering/transactions/auto-refund`);
+        status = (await response.json() as { status: string }).status;
+        if (status === 'PROCESSED') break;
+        await Bun.sleep(50);
+      }
+      expect(status).toBe('PROCESSED');
+    } finally {
+      await workerApp.close();
+      process.env.PENDING_WORKER_ENABLED = '0';
+      delete process.env.PENDING_WORKER_POLL_MS;
+    }
   });
 });
