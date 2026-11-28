@@ -21,6 +21,7 @@ let apiUrl: string;
 let walletId: string;
 let firstTransactionId: string;
 const previousWorkerEnabled = process.env.PENDING_WORKER_ENABLED;
+const previousOutboxEnabled = process.env.OUTBOX_PUBLISHER_ENABLED;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -41,6 +42,7 @@ beforeAll(async () => {
   }
   process.env.DATABASE_URL = testUrl.toString();
   process.env.PENDING_WORKER_ENABLED = '0';
+  process.env.OUTBOX_PUBLISHER_ENABLED = '0';
   const { AppModule } = await import('../../app.module');
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0, '127.0.0.1');
@@ -58,6 +60,8 @@ afterAll(async () => {
   if (app) await app.close();
   if (previousWorkerEnabled === undefined) delete process.env.PENDING_WORKER_ENABLED;
   else process.env.PENDING_WORKER_ENABLED = previousWorkerEnabled;
+  if (previousOutboxEnabled === undefined) delete process.env.OUTBOX_PUBLISHER_ENABLED;
+  else process.env.OUTBOX_PUBLISHER_ENABLED = previousOutboxEnabled;
   if (admin) {
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
     await admin.end();

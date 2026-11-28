@@ -12,6 +12,8 @@ import { ProcessWager } from './application/process-wager';
 import { GetWagerTransaction } from './application/get-wager-transaction';
 import { RetryPendingReference } from './application/retry-pending-reference';
 import { PendingReferencePoller } from './infrastructure/workers/pending-reference-poller';
+import { OutboxPublisher } from './infrastructure/workers/outbox-publisher';
+import { OutboxPoller } from './infrastructure/workers/outbox-poller';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -22,6 +24,7 @@ import { PendingReferencePoller } from './infrastructure/workers/pending-referen
   })],
   controllers: [WalletController, HealthController, WagerController, ProviderWagerController],
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
-    GetWagerTransaction, RetryPendingReference, PendingReferencePoller],
+    GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
+    OutboxPublisher, OutboxPoller],
 })
 export class AppModule {}
