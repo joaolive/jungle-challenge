@@ -113,6 +113,16 @@ describe('settleWager', () => {
     expect(result.movement).toBeNull();
   });
 
+  test('an expired pending refund cannot settle when its reference arrives late', () => {
+    const pending = settle(tx('REFUND', '80.00', 'bet-external')).transaction;
+    const result = settle(pending, { reference: referenceBet(), at: expiry });
+
+    expect(result.transaction.status).toBe('REJECTED');
+    expect(result.transaction.state.failureCode).toBe('REFERENCE_TIMEOUT');
+    expect(result.movement).toBeNull();
+    expect(result.wallet.balance.toJSON().amount).toBe('100.00');
+  });
+
   test('rejects mismatched reference amount and a second direct reversal', () => {
     const mismatch = settle(tx('REFUND', '79.00', 'bet-external'), { reference: referenceBet() });
     const repeated = settle(tx('REFUND', '80.00', 'bet-external'), {

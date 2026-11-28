@@ -34,6 +34,10 @@ export function settleWager(input: SettleWagerInput): SettleWagerResult {
   const referenceId = current.referenceExternalTransactionId;
   const reference = input.reference ?? null;
   if (referenceId !== null) {
+    if (current.status === 'PENDING_REFERENCE' && current.expiresAt !== null
+      && at >= current.expiresAt) {
+      return rejected(reference === null ? 'REFERENCE_NOT_FOUND' : 'REFERENCE_TIMEOUT');
+    }
     if (reference === null || reference.status === 'PENDING'
       || reference.status === 'PENDING_REFERENCE') {
       const deadline = current.expiresAt ?? input.expiresAt;

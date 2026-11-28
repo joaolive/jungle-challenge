@@ -9,5 +9,6 @@ COPY src ./src
 COPY scripts ./scripts
 COPY migrations ./migrations
 
+USER bun
 EXPOSE 3000
 CMD ["bun", "run", "start"]

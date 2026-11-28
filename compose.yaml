@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: jungle
       POSTGRES_DB: jungle
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U jungle -d jungle"]
       interval: 2s
@@ -23,7 +23,7 @@ services:
       PERSIST_STATE: "1"
       STATE_DIR: /data
     ports:
-      - "4566:4566"
+      - "127.0.0.1:4566:4566"
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4566/_ministack/health', timeout=2)"]
       interval: 2s
@@ -61,7 +61,7 @@ services:
       <<: *app-environment
       PORT: 3000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       postgres:
         condition: service_healthy

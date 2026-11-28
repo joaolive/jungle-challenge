@@ -303,4 +303,22 @@ describe('wallet HTTP API', () => {
       else process.env.SQS_ENDPOINT = originalEndpoint;
     }
   });
+
+  test('readiness checks configured queue names', async () => {
+    const originalName = process.env.SQS_INPUT_QUEUE_NAME;
+    process.env.SQS_INPUT_QUEUE_NAME = `missing-${randomUUID()}.fifo`;
+    let customApp: INestApplication | undefined;
+    try {
+      const { AppModule } = await import('../../app.module');
+      customApp = await NestFactory.create(AppModule, { logger: false });
+      await customApp.listen(0, '127.0.0.1');
+      const address = customApp.getHttpServer().address() as { port: number };
+      const ready = await fetch(`http://127.0.0.1:${address.port}/health/ready`);
+      expect(ready.status).toBe(503);
+    } finally {
+      if (customApp) await customApp.close();
+      if (originalName === undefined) delete process.env.SQS_INPUT_QUEUE_NAME;
+      else process.env.SQS_INPUT_QUEUE_NAME = originalName;
+    }
+  });
 });

@@ -378,6 +378,54 @@ describe('wager HTTP API', () => {
     });
   });
 
+  test('does not settle a pending refund after its deadline even if the bet later processed', async () => {
+    const player = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: player, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const targetWalletId = (await opening.json() as { id: string }).id;
+    const base = {
+      providerId: 'provider-1', playerId: player, walletId: targetWalletId,
+      roundId: 'round-expired', gameId: 'game-1',
+      money: { amount: '80.00', currency: 'BRL' },
+    };
+    const refund = await submit({
+      ...base, externalTransactionId: 'expired-late-refund', kind: 'REFUND',
+      referenceExternalTransactionId: 'expired-late-bet',
+    }, 'expired-late-refund-key');
+    expect(refund.status).toBe(202);
+    const bet = await submit({
+      ...base, externalTransactionId: 'expired-late-bet', kind: 'BET',
+    }, 'expired-late-bet-key');
+    expect(bet.status).toBe(201);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1,
+          next_attempt_at = now() - interval '1 second',
+          expires_at = now() - interval '1 second'
+        where idempotency_key = 'expired-late-refund-key'`);
+      expect(await app.get(RetryPendingReference).runDueOnce()).toBe(1);
+      const row = await db.query<{ status: string; failure_code: string }>(`
+        select status, failure_code from wager_transactions
+        where idempotency_key = 'expired-late-refund-key'`);
+      expect(row.rows[0]).toEqual({
+        status: 'REJECTED', failure_code: 'REFERENCE_TIMEOUT',
+      });
+      const wallet = await db.query<{ balance_cents: string; ledger_count: string }>(`
+        select balance_cents::text,
+          (select count(*)::text from wallet_ledger_entries where wallet_id = $1) as ledger_count
+        from wallets where id = $1`, [targetWalletId]);
+      expect(wallet.rows[0]).toEqual({ balance_cents: '2000', ledger_count: '2' });
+    } finally {
+      await db.end();
+    }
+  });
+
   test('automatic worker resumes a due reference without manual invocation', async () => {
     const player = randomUUID();
     const opening = await fetch(`${apiUrl}/wallets`, {

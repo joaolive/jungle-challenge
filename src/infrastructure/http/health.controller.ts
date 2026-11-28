@@ -1,10 +1,15 @@
-import { GetQueueUrlCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { GetQueueAttributesCommand, GetQueueUrlCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { MikroORM } from '@mikro-orm/core';
 import { Controller, Get, Inject, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 
 @Controller('health')
 export class HealthController implements OnModuleDestroy {
+  private readonly queueNames = [
+    process.env.SQS_INPUT_QUEUE_NAME ?? 'wager-transactions.fifo',
+    process.env.SQS_DLQ_QUEUE_NAME ?? 'wager-transactions-dlq.fifo',
+    process.env.EVENTS_QUEUE_NAME ?? 'wager-events.fifo',
+  ];
   private readonly sqs = new SQSClient({
     region: process.env.AWS_REGION ?? 'us-east-1',
     endpoint: process.env.SQS_ENDPOINT ?? 'http://localhost:4566',
@@ -27,8 +32,14 @@ export class HealthController implements OnModuleDestroy {
       const em = this.orm.em.fork();
       await Promise.all([
         em.getConnection().execute('select 1', [], 'get'),
-        ...['wager-transactions.fifo', 'wager-transactions-dlq.fifo', 'wager-events.fifo']
-          .map((QueueName) => this.sqs.send(new GetQueueUrlCommand({ QueueName }))),
+        ...this.queueNames.map(async (QueueName) => {
+          const abortSignal = AbortSignal.timeout(2_000);
+          const queue = await this.sqs.send(new GetQueueUrlCommand({ QueueName }), { abortSignal });
+          if (!queue.QueueUrl) throw new Error('Queue URL is missing');
+          await this.sqs.send(new GetQueueAttributesCommand({
+            QueueUrl: queue.QueueUrl, AttributeNames: ['QueueArn'],
+          }), { abortSignal });
+        }),
       ]);
       return { status: 'ready' };
     } catch {

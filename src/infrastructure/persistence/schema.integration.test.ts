@@ -160,6 +160,52 @@ describe('financial schema migration', () => {
     await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
   });
 
+  test('rejects a debit on a zero wallet without a preceding balance edge', async () => {
+    const transactionId = randomUUID();
+    await db.query('BEGIN');
+    await db.query(`INSERT INTO ${table('wager_transactions')}
+      (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+       player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+       status, result_balance_cents, processed_at)
+      VALUES ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+       'BET', 100, 'BRL', 'PROCESSED', 0, now())`,
+    [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64), playerId, walletId]);
+    await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+      (id, wallet_id, transaction_id, wallet_version, currency, direction,
+       amount_cents, balance_before_cents, balance_after_cents)
+      VALUES ($1, $2, $3, 1, 'BRL', 'DEBIT', 100, 100, 0)`,
+    [randomUUID(), walletId, transactionId]);
+    await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('accepts the first credit on a wallet opened with zero at version two', async () => {
+    const transactionId = randomUUID();
+    await db.query('BEGIN');
+    try {
+      await db.query(`UPDATE ${table('wallets')}
+        SET balance_cents = 100, version = 2 WHERE id = $1`, [walletId]);
+      await db.query(`INSERT INTO ${table('wager_transactions')}
+        (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+         player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+         status, result_balance_cents, processed_at)
+        VALUES ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+         'WIN', 100, 'BRL', 'PROCESSED', 100, now())`,
+      [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64), playerId, walletId]);
+      await db.query(`INSERT INTO ${table('wallet_ledger_entries')}
+        (id, wallet_id, transaction_id, wallet_version, currency, direction,
+         amount_cents, balance_before_cents, balance_after_cents)
+        VALUES ($1, $2, $3, 2, 'BRL', 'CREDIT', 100, 0, 100)`,
+      [randomUUID(), walletId, transactionId]);
+      await db.query('COMMIT');
+    } catch (error) {
+      await db.query('ROLLBACK');
+      throw error;
+    }
+    const result = await db.query<{ balance_cents: string }>(`
+      SELECT balance_cents FROM ${table('wallets')} WHERE id = $1`, [walletId]);
+    expect(result.rows[0]?.balance_cents).toBe('100');
+  });
+
   test('keeps ledger entries immutable after creation', async () => {
     await db.query('BEGIN');
     try {
