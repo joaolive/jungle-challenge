@@ -4,7 +4,7 @@ Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/di
 
 ## Estado atual
 
-NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. `POST /wallets` já abre uma wallet com `OPENING`, ledger e outbox na mesma transação SQL. As demais rotas e os workers entram nos próximos incrementos.
+NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API já abre e consulta wallets, lista o ledger com cursor e reconcilia o saldo a partir de um snapshot consistente. A abertura com saldo positivo grava `OPENING`, ledger e outbox na mesma transação SQL. Operações de aposta e workers entram nos próximos incrementos.
 
 ## Requisitos
 

@@ -17,6 +17,8 @@ const playerId = randomUUID();
 let admin: Client;
 let app: INestApplication;
 let apiUrl: string;
+let fundedWalletId: string;
+let zeroWalletId: string;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -71,6 +73,7 @@ describe('wallet HTTP API', () => {
     expect(body.playerId).toBe(playerId);
     expect(body.balance).toEqual({ amount: '100.00', currency: 'BRL' });
     expect(body.version).toBe(1);
+    fundedWalletId = body.id;
 
     const db = new Client({ connectionString: testUrl.toString() });
     await db.connect();
@@ -124,5 +127,135 @@ describe('wallet HTTP API', () => {
     expect((await invalidPlayer.json() as { code: string }).code).toBe('INVALID_PAYLOAD');
     expect(malformedMoney.status).toBe(400);
     expect((await malformedMoney.json() as { code: string }).code).toBe('INVALID_PAYLOAD');
+  });
+
+  test('opens a zero-balance wallet without OPENING or ledger', async () => {
+    const response = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: randomUUID(),
+        initialBalance: { amount: '0.00', currency: 'BRL' },
+      }),
+    });
+    const body = await response.json() as { id: string; version: number };
+    zeroWalletId = body.id;
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const result = await db.query<{ count: string }>(
+        'select count(*) from wallet_ledger_entries where wallet_id = $1', [body.id],
+      );
+      expect(response.status).toBe(201);
+      expect(body.version).toBe(1);
+      expect(result.rows[0]?.count).toBe('0');
+    } finally {
+      await db.end();
+    }
+  });
+
+  test('reads a wallet and returns 404 for an unknown ID', async () => {
+    const existing = await fetch(`${apiUrl}/wallets/${fundedWalletId}`);
+    const missing = await fetch(`${apiUrl}/wallets/${randomUUID()}`);
+
+    expect(existing.status).toBe(200);
+    expect(await existing.json()).toMatchObject({
+      id: fundedWalletId, playerId, balance: { amount: '100.00', currency: 'BRL' }, version: 1,
+    });
+    expect(missing.status).toBe(404);
+    expect((await missing.json() as { code: string }).code).toBe('WALLET_NOT_FOUND');
+  });
+
+  test('reconciles wallet balance from an immutable ledger snapshot', async () => {
+    const response = await fetch(`${apiUrl}/wallets/${fundedWalletId}/reconciliation`, {
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      storedBalance: { amount: '100.00', currency: 'BRL' },
+      calculatedBalance: { amount: '100.00', currency: 'BRL' },
+      difference: { amount: '0.00', currency: 'BRL' },
+      consistent: true, entryCount: 1,
+    });
+  });
+
+  test('lists immutable ledger entries and rejects a malformed cursor', async () => {
+    const response = await fetch(`${apiUrl}/wallets/${fundedWalletId}/ledger?limit=1`);
+    const invalid = await fetch(`${apiUrl}/wallets/${fundedWalletId}/ledger?cursor=%%%`);
+    const body = await response.json() as {
+      items: Array<{ direction: string; amount: { amount: string } }>;
+      nextCursor: string | null;
+    };
+
+    expect(response.status).toBe(200);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]?.direction).toBe('CREDIT');
+    expect(body.items[0]?.amount.amount).toBe('100.00');
+    expect(body.nextCursor).toBeNull();
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json() as { code: string }).code).toBe('INVALID_CURSOR');
+  });
+
+  test('pages ledger entries without duplicates and binds cursor to the wallet', async () => {
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    const transactionId = randomUUID();
+    try {
+      await db.query('BEGIN');
+      await db.query('update wallets set balance_cents = 10100, version = 2 where id = $1',
+        [fundedWalletId]);
+      await db.query(`insert into wager_transactions
+        (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+         player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+         status, result_balance_cents, processed_at)
+        values ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+         'WIN', 100, 'BRL', 'PROCESSED', 10100, now())`,
+      [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64), playerId, fundedWalletId]);
+      await db.query(`insert into wallet_ledger_entries
+        (id, wallet_id, transaction_id, wallet_version, currency, direction,
+         amount_cents, balance_before_cents, balance_after_cents)
+        values ($1, $2, $3, 2, 'BRL', 'CREDIT', 100, 10000, 10100)`,
+      [randomUUID(), fundedWalletId, transactionId]);
+      await db.query('COMMIT');
+    } finally {
+      await db.end();
+    }
+
+    const first = await fetch(`${apiUrl}/wallets/${fundedWalletId}/ledger?limit=1`);
+    const firstBody = await first.json() as { items: Array<{ id: string }>; nextCursor: string | null };
+    expect(first.status).toBe(200);
+    expect(firstBody.items).toHaveLength(1);
+    expect(firstBody.nextCursor).not.toBeNull();
+    const cursor = firstBody.nextCursor!;
+    const second = await fetch(`${apiUrl}/wallets/${fundedWalletId}/ledger?limit=1&cursor=${cursor}`);
+    const secondBody = await second.json() as { items: Array<{ id: string }>; nextCursor: string | null };
+    expect(secondBody.items).toHaveLength(1);
+    expect(secondBody.items[0]?.id).not.toBe(firstBody.items[0]?.id);
+    expect(secondBody.nextCursor).toBeNull();
+    const foreign = await fetch(`${apiUrl}/wallets/${zeroWalletId}/ledger?cursor=${cursor}`);
+    expect(foreign.status).toBe(400);
+  });
+
+  test('reports a ledger mismatch without changing data', async () => {
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query('alter table wallets disable trigger user');
+      await db.query('update wallets set balance_cents = 9999 where id = $1', [fundedWalletId]);
+      await db.query('alter table wallets enable trigger user');
+    } finally {
+      await db.end();
+    }
+    const response = await fetch(`${apiUrl}/wallets/${fundedWalletId}/reconciliation`, {
+      method: 'POST',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      storedBalance: { amount: '99.99', currency: 'BRL' },
+      calculatedBalance: { amount: '101.00', currency: 'BRL' },
+      difference: { amount: '-1.01', currency: 'BRL' },
+      consistent: false,
+      entryCount: 2,
+    });
   });
 });

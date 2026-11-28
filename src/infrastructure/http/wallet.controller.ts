@@ -1,7 +1,11 @@
-import { BadRequestException, Body, ConflictException, Controller, Post } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, HttpCode,
+  NotFoundException, Param, Post, Query } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { OpenWallet, OpenWalletOutput, WalletAlreadyExistsError } from '../../application/open-wallet';
 import { Money } from '../../domain/money';
+import { GetWallet, WalletNotFoundError, WalletView } from '../../application/get-wallet';
+import { ReconcileWallet, ReconciliationView } from '../../application/reconcile-wallet';
+import { InvalidLedgerCursorError, LedgerPage, ListLedger } from '../../application/list-ledger';
 
 const isUuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -12,7 +16,58 @@ const exactKeys = (value: Record<string, unknown>, expected: string[]): boolean 
 
 @Controller('wallets')
 export class WalletController {
-  constructor(private readonly openWallet: OpenWallet) {}
+  constructor(
+    private readonly openWallet: OpenWallet,
+    private readonly getWallet: GetWallet,
+    private readonly reconcileWallet: ReconcileWallet,
+    private readonly listLedger: ListLedger,
+  ) {}
+
+  @Get(':id/ledger')
+  async ledger(
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ): Promise<LedgerPage> {
+    const correlationId = randomUUID();
+    this.validateId(id, correlationId);
+    try {
+      return await this.listLedger.execute(id, limit, cursor);
+    } catch (error) {
+      this.mapNotFound(error, correlationId);
+      if (error instanceof InvalidLedgerCursorError) {
+        throw new BadRequestException({
+          code: 'INVALID_CURSOR', message: error.message, correlationId,
+        });
+      }
+      throw error;
+    }
+  }
+
+  @Get(':id')
+  async get(@Param('id') id: string): Promise<WalletView> {
+    const correlationId = randomUUID();
+    this.validateId(id, correlationId);
+    try {
+      return await this.getWallet.execute(id);
+    } catch (error) {
+      this.mapNotFound(error, correlationId);
+      throw error;
+    }
+  }
+
+  @Post(':id/reconciliation')
+  @HttpCode(200)
+  async reconcile(@Param('id') id: string): Promise<ReconciliationView> {
+    const correlationId = randomUUID();
+    this.validateId(id, correlationId);
+    try {
+      return await this.reconcileWallet.execute(id);
+    } catch (error) {
+      this.mapNotFound(error, correlationId);
+      throw error;
+    }
+  }
 
   @Post()
   async open(@Body() body: unknown): Promise<OpenWalletOutput> {
@@ -53,6 +108,22 @@ export class WalletController {
         });
       }
       throw error;
+    }
+  }
+
+  private validateId(id: string, correlationId: string): void {
+    if (!isUuid(id)) {
+      throw new BadRequestException({
+        code: 'INVALID_PAYLOAD', message: 'Invalid wallet ID', correlationId,
+      });
+    }
+  }
+
+  private mapNotFound(error: unknown, correlationId: string): void {
+    if (error instanceof WalletNotFoundError) {
+      throw new NotFoundException({
+        code: 'WALLET_NOT_FOUND', message: error.message, correlationId,
+      });
     }
   }
 }
