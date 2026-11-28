@@ -21,6 +21,8 @@ docker compose exec app bun run check:dependencies
 docker compose exec app bun test
 ```
 
+O [teste de carga local](LOAD_TEST.md) roda com `docker compose exec -T app bun run test:load`. Ele usa banco e fila descartáveis, três processos e publica resultados de throughput, latência, erros, conflitos, lag da outbox e reconciliação.
+
 O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem bancos ou schemas descartáveis no PostgreSQL local. A inicialização das filas é idempotente. As portas do Compose ficam vinculadas a `127.0.0.1`, para uso somente na máquina de desenvolvimento.
 
 Para experimentar a API, crie uma wallet e use o `id` retornado na aposta:

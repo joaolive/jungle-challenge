@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "migrate": "bun scripts/migrate.ts",
     "check:dependencies": "bun scripts/check-dependencies.ts",
+    "test:load": "bun scripts/load-test.ts",
     "test": "bun test"
   },
   "dependencies": {
