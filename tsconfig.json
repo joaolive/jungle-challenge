@@ -13,7 +13,7 @@
     "emitDecoratorMetadata": true,
     "skipLibCheck": true,
     "outDir": "dist",
-    "types": ["node"]
+    "types": ["node", "bun"]
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts", "mikro-orm.config.ts"]
 }
