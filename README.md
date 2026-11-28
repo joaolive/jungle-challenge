@@ -21,7 +21,11 @@ docker compose exec app bun run check:dependencies
 docker compose exec app bun test
 ```
 
-O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem um schema descartável no PostgreSQL local. A inicialização das filas é idempotente. Para acompanhar logs ou encerrar:
+O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem um schema descartável no PostgreSQL local. A inicialização das filas é idempotente.
+
+`GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL e as três filas no MiniStack; responde `503` quando uma dependência não está disponível.
+
+Para acompanhar logs ou encerrar:
 
 ```sh
 docker compose logs -f app queue-init

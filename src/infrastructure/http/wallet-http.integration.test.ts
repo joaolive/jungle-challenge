@@ -258,4 +258,37 @@ describe('wallet HTTP API', () => {
       entryCount: 2,
     });
   });
+
+  test('reports process liveness and database/SQS readiness', async () => {
+    const live = await fetch(`${apiUrl}/health/live`);
+    const ready = await fetch(`${apiUrl}/health/ready`);
+
+    expect(live.status).toBe(200);
+    expect(await live.json()).toEqual({ status: 'ok' });
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toEqual({ status: 'ready' });
+  });
+
+  test('reports not ready when SQS is unreachable while liveness remains available', async () => {
+    const originalEndpoint = process.env.SQS_ENDPOINT;
+    process.env.SQS_ENDPOINT = 'http://127.0.0.1:1';
+    let unavailableApp: INestApplication | undefined;
+    try {
+      const { AppModule } = await import('../../app.module');
+      unavailableApp = await NestFactory.create(AppModule, { logger: false });
+      await unavailableApp.listen(0, '127.0.0.1');
+      const address = unavailableApp.getHttpServer().address() as { port: number };
+      const root = `http://127.0.0.1:${address.port}`;
+      const live = await fetch(`${root}/health/live`);
+      const ready = await fetch(`${root}/health/ready`);
+
+      expect(live.status).toBe(200);
+      expect(ready.status).toBe(503);
+      expect((await ready.json() as { code: string }).code).toBe('DEPENDENCY_UNAVAILABLE');
+    } finally {
+      if (unavailableApp) await unavailableApp.close();
+      if (originalEndpoint === undefined) delete process.env.SQS_ENDPOINT;
+      else process.env.SQS_ENDPOINT = originalEndpoint;
+    }
+  });
 });

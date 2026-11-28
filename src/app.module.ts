@@ -6,10 +6,11 @@ import { WalletController } from './infrastructure/http/wallet.controller';
 import { GetWallet } from './application/get-wallet';
 import { ReconcileWallet } from './application/reconcile-wallet';
 import { ListLedger } from './application/list-ledger';
+import { HealthController } from './infrastructure/http/health.controller';
 
 @Module({
   imports: [MikroOrmModule.forRoot(mikroOrmConfig)],
-  controllers: [WalletController],
+  controllers: [WalletController, HealthController],
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger],
 })
 export class AppModule {}
