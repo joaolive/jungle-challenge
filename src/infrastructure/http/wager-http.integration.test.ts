@@ -638,4 +638,42 @@ describe('wager HTTP API', () => {
     expect(body).not.toContain('80.00');
     expect(body).not.toContain(walletId);
   });
+
+  test('keeps a durable historical counter when a pending reference becomes terminal', async () => {
+    const read = async (): Promise<string> => (await fetch(`${apiUrl}/metrics`)).text();
+    const value = (body: string, name: string, status: string): number => {
+      const line = body.split('\n').find((item) => item.startsWith(`${name}{status="${status}"} `));
+      if (!line) throw new Error(`Metric ${name}/${status} is missing`);
+      return Number(line.split(' ')[1]);
+    };
+    const initial = await read();
+    const referenceId = `metric-bet-${randomUUID()}`;
+    const pendingId = `metric-refund-${randomUUID()}`;
+    const pending = await submit({
+      ...wager(pendingId, '1.00'), kind: 'REFUND',
+      referenceExternalTransactionId: referenceId,
+    }, `key-${pendingId}`);
+    expect(pending.status).toBe(202);
+    const waiting = await read();
+    expect(value(waiting, 'jungle_wager_status_transitions_total', 'PENDING_REFERENCE'))
+      .toBe(value(initial, 'jungle_wager_status_transitions_total', 'PENDING_REFERENCE') + 1);
+
+    const reference = await submit(wager(referenceId, '1.00'), `key-${referenceId}`);
+    expect(reference.status).toBe(201);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query(`update wager_transactions
+        set retry_count = retry_count + 1, next_attempt_at = now() - interval '1 second'
+        where external_transaction_id = $1`, [pendingId]);
+      await app.get(RetryPendingReference).runDueOnce();
+    } finally {
+      await db.end();
+    }
+    const terminal = await read();
+    expect(value(terminal, 'jungle_wager_status_transitions_total', 'PENDING_REFERENCE'))
+      .toBe(value(waiting, 'jungle_wager_status_transitions_total', 'PENDING_REFERENCE'));
+    expect(value(terminal, 'jungle_wager_transactions', 'PENDING_REFERENCE'))
+      .toBe(value(waiting, 'jungle_wager_transactions', 'PENDING_REFERENCE') - 1);
+  });
 });
