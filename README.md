@@ -4,7 +4,7 @@ Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/di
 
 ## Estado atual
 
-NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API financeira e os workers entram nos próximos incrementos. O app ainda não expõe endpoints.
+NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. `POST /wallets` já abre uma wallet com `OPENING`, ledger e outbox na mesma transação SQL. As demais rotas e os workers entram nos próximos incrementos.
 
 ## Requisitos
 
