@@ -1,8 +1,10 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { RetryPendingReference } from '../../application/retry-pending-reference';
+import { StructuredLogger } from '../observability/structured-logger';
 
 @Injectable()
 export class PendingReferencePoller implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new StructuredLogger();
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
 
@@ -26,10 +28,9 @@ export class PendingReferencePoller implements OnModuleInit, OnModuleDestroy {
     this.active = this.retry.runDueOnce()
       .then(() => undefined)
       .catch((error: unknown) => {
-        process.stderr.write(JSON.stringify({
-          level: 'error', component: 'pending_reference_worker',
+        this.logger.errorEvent('pending_reference_worker', 'poll_failed', {
           errorName: error instanceof Error ? error.name : 'UnknownError',
-        }) + '\n');
+        });
       })
       .finally(() => { this.active = undefined; });
   }

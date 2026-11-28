@@ -38,6 +38,7 @@ const previous = {
   outbox: process.env.OUTBOX_PUBLISHER_ENABLED,
   pending: process.env.PENDING_WORKER_ENABLED,
   heartbeat: process.env.SQS_VISIBILITY_HEARTBEAT_MS,
+  log: process.env.LOG_ENABLED,
 };
 let admin: Client;
 let db: Client;
@@ -88,6 +89,7 @@ beforeAll(async () => {
   process.env.OUTBOX_PUBLISHER_ENABLED = '0';
   process.env.PENDING_WORKER_ENABLED = '0';
   process.env.SQS_VISIBILITY_HEARTBEAT_MS = '200';
+  process.env.LOG_ENABLED = '0';
   const { AppModule } = await import('../../app.module');
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0, '127.0.0.1');
@@ -119,6 +121,7 @@ afterAll(async () => {
     OUTBOX_PUBLISHER_ENABLED: previous.outbox,
     PENDING_WORKER_ENABLED: previous.pending,
     SQS_VISIBILITY_HEARTBEAT_MS: previous.heartbeat,
+    LOG_ENABLED: previous.log,
   })) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;

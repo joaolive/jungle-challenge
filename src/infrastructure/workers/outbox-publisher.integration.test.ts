@@ -33,6 +33,7 @@ let queueUrl: string;
 let first: OutboxPublisher;
 let second: OutboxPublisher;
 const previousQueueName = process.env.EVENTS_QUEUE_NAME;
+const previousLogEnabled = process.env.LOG_ENABLED;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -54,6 +55,7 @@ beforeAll(async () => {
   }));
   queueUrl = created.QueueUrl!;
   process.env.EVENTS_QUEUE_NAME = queueName;
+  process.env.LOG_ENABLED = '0';
   first = new OutboxPublisher(orm as unknown as CoreMikroORM);
   second = new OutboxPublisher(orm as unknown as CoreMikroORM);
 });
@@ -63,6 +65,8 @@ afterAll(async () => {
   second?.onApplicationShutdown();
   if (previousQueueName === undefined) delete process.env.EVENTS_QUEUE_NAME;
   else process.env.EVENTS_QUEUE_NAME = previousQueueName;
+  if (previousLogEnabled === undefined) delete process.env.LOG_ENABLED;
+  else process.env.LOG_ENABLED = previousLogEnabled;
   if (queueUrl) await sqs.send(new DeleteQueueCommand({ QueueUrl: queueUrl }));
   sqs.destroy();
   if (db) await db.end();

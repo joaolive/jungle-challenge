@@ -10,6 +10,7 @@ import { InvalidWagerTransactionError } from '../../domain/wager-transaction';
 import { GetWagerTransaction, TransactionNotFoundError,
   WagerTransactionView } from '../../application/get-wager-transaction';
 import { MetricsRegistry } from '../observability/metrics-registry';
+import { StructuredLogger } from '../observability/structured-logger';
 
 const uuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -22,6 +23,7 @@ export class WagerController {
     private readonly processWager: ProcessWager,
     private readonly getWagerTransaction: GetWagerTransaction,
     private readonly metrics: MetricsRegistry,
+    private readonly logger: StructuredLogger,
   ) {}
 
   @Get(':id')
@@ -104,6 +106,11 @@ export class WagerController {
     try {
       const result = await this.processWager.execute({ payload, idempotencyKey, correlationId });
       if (result.idempotentReplay) this.metrics.duplicate('http');
+      this.logger.info('wager_http', 'processed', {
+        correlationId, providerId: payload.providerId, walletId: payload.walletId,
+        transactionId: result.transactionId, status: result.status,
+        replay: result.idempotentReplay,
+      });
       response.status(result.status === 'PROCESSED'
         ? result.idempotentReplay ? 200 : 201
         : result.status === 'REJECTED' ? 422
@@ -111,6 +118,10 @@ export class WagerController {
       return result;
     } catch (error) {
       this.metrics.lockConflict(error);
+      this.logger.warnEvent('wager_http', 'submission_failed', {
+        correlationId, providerId: payload.providerId, walletId: payload.walletId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
       if (error instanceof WalletNotFoundError) {
         throw new NotFoundException({
           code: 'WALLET_NOT_FOUND', message: error.message, correlationId,

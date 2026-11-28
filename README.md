@@ -31,6 +31,8 @@ O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desl
 
 `GET /metrics` expõe contagens persistidas de transações por status, retries de outbox e referências pendentes, lag da outbox e contadores locais de duplicatas HTTP/SQS, tentativas SQS, DLQ e conflitos de lock. A latência de processamento é exposta como histograma. As métricas usam apenas rótulos fixos; em várias instâncias, agregue os contadores locais no coletor.
 
+Os logs operacionais são JSON e incluem IDs de correlação, mensagem, transação e wallet quando disponíveis. Não registram montantes, saldos nem corpos de mensagem. `LOG_ENABLED=0` desliga esses logs, principalmente para execução dos testes.
+
 Para acompanhar logs ou encerrar:
 
 ```sh
@@ -42,4 +44,4 @@ Para desenvolvimento fora do container, copie `.env.example` para `.env`, execut
 
 ## Próximos incrementos
 
-Testes de falha, logs estruturados e documentação final seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
+Testes de falha e documentação final seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.

@@ -1,8 +1,10 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { OutboxPublisher } from './outbox-publisher';
+import { StructuredLogger } from '../observability/structured-logger';
 
 @Injectable()
 export class OutboxPoller implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new StructuredLogger();
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
 
@@ -27,10 +29,9 @@ export class OutboxPoller implements OnModuleInit, OnModuleDestroy {
     this.active = this.publisher.publishDueOnce()
       .then(() => undefined)
       .catch((error: unknown) => {
-        process.stderr.write(JSON.stringify({
-          level: 'error', component: 'outbox_poller',
+        this.logger.errorEvent('outbox_poller', 'poll_failed', {
           errorName: error instanceof Error ? error.name : 'UnknownError',
-        }) + '\n');
+        });
       })
       .finally(() => { this.active = undefined; });
   }

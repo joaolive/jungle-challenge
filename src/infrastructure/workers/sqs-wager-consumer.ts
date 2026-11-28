@@ -11,6 +11,7 @@ import { Money } from '../../domain/money';
 import { WagerPayload } from '../../domain/payload-hash';
 import { InvalidWagerTransactionError } from '../../domain/wager-transaction';
 import { MetricsRegistry } from '../observability/metrics-registry';
+import { StructuredLogger } from '../observability/structured-logger';
 
 class InvalidSqsEnvelopeError extends Error {}
 
@@ -111,6 +112,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
   constructor(
     private readonly processWager: ProcessWager,
     private readonly metrics: MetricsRegistry,
+    private readonly logger: StructuredLogger,
   ) {}
 
   async consumeOnce(waitSeconds = 2): Promise<number> {
@@ -126,9 +128,10 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       throw new Error('SQS returned a message without body or receipt handle');
     }
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let parsed: ParsedWagerMessage | undefined;
     const startedAt = performance.now();
     try {
-      const parsed = parseEnvelope(message.Body);
+      parsed = parseEnvelope(message.Body);
       heartbeat = setInterval(() => {
         void this.sqs.send(new ChangeMessageVisibilityCommand({
           QueueUrl: inputUrl, ReceiptHandle: message.ReceiptHandle,
@@ -147,6 +150,14 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         delivery: { consumerName: 'wager-transactions', messageId: parsed.messageId },
       });
       if (result.idempotentReplay) this.metrics.duplicate('sqs');
+      this.logger.info('sqs_wager_consumer', 'processed', {
+        messageId: parsed.messageId,
+        providerId: parsed.payload.providerId,
+        walletId: parsed.payload.walletId,
+        transactionId: result.transactionId,
+        status: result.status,
+        replay: result.idempotentReplay,
+      });
       clearInterval(heartbeat);
       heartbeat = undefined;
       await this.ack(inputUrl, message.ReceiptHandle);
@@ -161,12 +172,22 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         || error instanceof InvalidWagerTransactionError) {
         await this.sendToDlq(message);
         this.metrics.dlqMessage();
+        this.logger.warnEvent('sqs_wager_consumer', 'sent_to_dlq', {
+          messageId: parsed?.messageId ?? message.MessageId,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        });
         await this.ack(inputUrl, message.ReceiptHandle);
         return 1;
       }
       const receiveCount = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
       this.metrics.sqsRetry();
       this.metrics.lockConflict(error);
+      this.logger.errorEvent('sqs_wager_consumer', 'retry_scheduled', {
+        messageId: parsed?.messageId ?? message.MessageId,
+        providerId: parsed?.payload.providerId,
+        walletId: parsed?.payload.walletId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      });
       const delay = Math.min(2 ** Math.min(receiveCount, 6), 60);
       try {
         await this.sqs.send(new ChangeMessageVisibilityCommand({
@@ -176,11 +197,6 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       } catch {
         // The queue's original visibility timeout still permits redelivery.
       }
-      process.stderr.write(JSON.stringify({
-        level: 'error', component: 'sqs_wager_consumer',
-        messageId: message.MessageId,
-        errorName: error instanceof Error ? error.name : 'UnknownError',
-      }) + '\n');
       return 0;
     } finally {
       this.metrics.duration((performance.now() - startedAt) / 1000);

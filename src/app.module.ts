@@ -18,6 +18,7 @@ import { SqsWagerConsumer } from './infrastructure/workers/sqs-wager-consumer';
 import { SqsWagerPoller } from './infrastructure/workers/sqs-wager-poller';
 import { MetricsRegistry } from './infrastructure/observability/metrics-registry';
 import { MetricsController } from './infrastructure/http/metrics.controller';
+import { StructuredLogger } from './infrastructure/observability/structured-logger';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -31,6 +32,6 @@ import { MetricsController } from './infrastructure/http/metrics.controller';
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
     OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller,
-    MetricsRegistry],
+    MetricsRegistry, StructuredLogger],
 })
 export class AppModule {}

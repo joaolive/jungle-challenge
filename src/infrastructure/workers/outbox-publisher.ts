@@ -2,6 +2,7 @@ import { GetQueueUrlCommand, SendMessageCommand, SQSClient } from '@aws-sdk/clie
 import { MikroORM } from '@mikro-orm/core';
 import { Inject, Injectable, OnApplicationShutdown } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { StructuredLogger } from '../observability/structured-logger';
 
 interface ClaimedOutboxRow {
   id: string;
@@ -12,6 +13,7 @@ interface ClaimedOutboxRow {
 
 @Injectable()
 export class OutboxPublisher implements OnApplicationShutdown {
+  private readonly logger = new StructuredLogger();
   private readonly queueName = process.env.EVENTS_QUEUE_NAME ?? 'wager-events.fifo';
   private readonly sqs = new SQSClient({
     region: process.env.AWS_REGION ?? 'us-east-1',
@@ -59,6 +61,7 @@ export class OutboxPublisher implements OnApplicationShutdown {
           set published_at = now(), claim_token = null, claimed_until = null
           where id = ? and claim_token = ?`, [row.id, token], 'run');
         published += 1;
+        this.logger.info('outbox_publisher', 'published', { eventId: row.id });
       } catch (error) {
         const delaySeconds = Math.min(2 ** Math.min(row.attempts, 8), 300);
         await em.getConnection().execute(`update outbox_messages
@@ -66,10 +69,10 @@ export class OutboxPublisher implements OnApplicationShutdown {
               claim_token = null, claimed_until = null
           where id = ? and claim_token = ?`,
         [delaySeconds, row.id, token], 'run');
-        process.stderr.write(JSON.stringify({
-          level: 'error', component: 'outbox_publisher', eventId: row.id,
+        this.logger.errorEvent('outbox_publisher', 'retry_scheduled', {
+          eventId: row.id,
           errorName: error instanceof Error ? error.name : 'UnknownError',
-        }) + '\n');
+        });
       }
     }
     return published;

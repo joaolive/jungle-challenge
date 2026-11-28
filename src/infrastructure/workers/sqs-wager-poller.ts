@@ -1,8 +1,10 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { SqsWagerConsumer } from './sqs-wager-consumer';
+import { StructuredLogger } from '../observability/structured-logger';
 
 @Injectable()
 export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new StructuredLogger();
   private timer: ReturnType<typeof setInterval> | undefined;
   private active: Promise<void> | undefined;
 
@@ -27,10 +29,9 @@ export class SqsWagerPoller implements OnModuleInit, OnModuleDestroy {
     this.active = this.consumer.consumeOnce()
       .then(() => undefined)
       .catch((error: unknown) => {
-        process.stderr.write(JSON.stringify({
-          level: 'error', component: 'sqs_wager_poller',
+        this.logger.errorEvent('sqs_wager_poller', 'poll_failed', {
           errorName: error instanceof Error ? error.name : 'UnknownError',
-        }) + '\n');
+        });
       })
       .finally(() => { this.active = undefined; });
   }
