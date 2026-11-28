@@ -1,0 +1,203 @@
+import {
+  ChangeMessageVisibilityCommand, DeleteMessageCommand, GetQueueUrlCommand,
+  Message, ReceiveMessageCommand, SendMessageCommand, SQSClient,
+} from '@aws-sdk/client-sqs';
+import { Injectable, OnApplicationShutdown } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ProcessWager, ExternalTransactionConflictError, IdempotencyConflictError,
+  InboxMessageConflictError } from '../../application/process-wager';
+import { WalletNotFoundError } from '../../application/get-wallet';
+import { Money } from '../../domain/money';
+import { WagerPayload } from '../../domain/payload-hash';
+import { InvalidWagerTransactionError } from '../../domain/wager-transaction';
+
+class InvalidSqsEnvelopeError extends Error {}
+
+interface ParsedWagerMessage {
+  messageId: string;
+  idempotencyKey: string;
+  payload: WagerPayload;
+}
+
+const uuid = (value: string): boolean =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+const text = (value: unknown, max: number): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const exactKeys = (value: Record<string, unknown>, required: string[], optional: string[] = []): boolean =>
+  required.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  && Object.keys(value).every((key) => required.includes(key) || optional.includes(key));
+
+function parseEnvelope(body: string): ParsedWagerMessage {
+  if (Buffer.byteLength(body, 'utf8') > 65_536) {
+    throw new InvalidSqsEnvelopeError('SQS message exceeds the size limit');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { throw new InvalidSqsEnvelopeError('Invalid JSON'); }
+  if (!record(parsed) || !exactKeys(parsed,
+    ['messageId', 'type', 'occurredAt', 'data'])) {
+    throw new InvalidSqsEnvelopeError('Invalid SQS envelope');
+  }
+  if (!text(parsed.messageId, 128) || parsed.type !== 'WagerTransactionRequested'
+    || typeof parsed.occurredAt !== 'string'
+    || !Number.isFinite(Date.parse(parsed.occurredAt))) {
+    throw new InvalidSqsEnvelopeError('Invalid SQS metadata');
+  }
+  const data = parsed.data;
+  const required = ['providerId', 'externalTransactionId', 'idempotencyKey',
+    'playerId', 'walletId', 'roundId', 'gameId', 'kind', 'money'];
+  if (!record(data) || !exactKeys(data, required, ['referenceExternalTransactionId'])
+    || !text(data.providerId, 64) || !text(data.externalTransactionId, 128)
+    || !text(data.idempotencyKey, 200) || !text(data.roundId, 128)
+    || !text(data.gameId, 128) || typeof data.playerId !== 'string'
+    || !uuid(data.playerId) || typeof data.walletId !== 'string' || !uuid(data.walletId)) {
+    throw new InvalidSqsEnvelopeError('Invalid wager data');
+  }
+  if (data.kind !== 'BET' && data.kind !== 'WIN' && data.kind !== 'LOSS'
+    && data.kind !== 'REFUND' && data.kind !== 'ROLLBACK') {
+    throw new InvalidSqsEnvelopeError('Invalid wager kind');
+  }
+  if (data.referenceExternalTransactionId !== undefined
+    && data.referenceExternalTransactionId !== null
+    && !text(data.referenceExternalTransactionId, 128)) {
+    throw new InvalidSqsEnvelopeError('Invalid reference ID');
+  }
+  const hasReference = data.referenceExternalTransactionId != null;
+  if ((data.kind === 'BET' || data.kind === 'LOSS') && hasReference
+    || (data.kind === 'REFUND' || data.kind === 'ROLLBACK') && !hasReference) {
+    throw new InvalidSqsEnvelopeError('Invalid reference for wager kind');
+  }
+  if (!record(data.money) || !exactKeys(data.money, ['amount', 'currency'])
+    || !text(data.money.amount, 32) || data.money.currency !== 'BRL') {
+    throw new InvalidSqsEnvelopeError('Invalid money');
+  }
+  try { Money.from({ amount: data.money.amount, currency: data.money.currency }); }
+  catch { throw new InvalidSqsEnvelopeError('Invalid money'); }
+  return {
+    messageId: parsed.messageId,
+    idempotencyKey: data.idempotencyKey,
+    payload: {
+      providerId: data.providerId, externalTransactionId: data.externalTransactionId,
+      playerId: data.playerId, walletId: data.walletId,
+      roundId: data.roundId, gameId: data.gameId, kind: data.kind,
+      money: { amount: data.money.amount, currency: data.money.currency },
+      ...(hasReference
+        ? { referenceExternalTransactionId: data.referenceExternalTransactionId as string }
+        : {}),
+    },
+  };
+}
+
+@Injectable()
+export class SqsWagerConsumer implements OnApplicationShutdown {
+  private readonly inputName = process.env.SQS_INPUT_QUEUE_NAME ?? 'wager-transactions.fifo';
+  private readonly dlqName = process.env.SQS_DLQ_QUEUE_NAME ?? 'wager-transactions-dlq.fifo';
+  private readonly visibilityHeartbeatMs = (() => {
+    const configured = Number(process.env.SQS_VISIBILITY_HEARTBEAT_MS ?? '20000');
+    return Number.isSafeInteger(configured)
+      ? Math.max(50, Math.min(configured, 30_000)) : 20_000;
+  })();
+  private readonly sqs = new SQSClient({
+    region: process.env.AWS_REGION ?? 'us-east-1',
+    endpoint: process.env.SQS_ENDPOINT ?? 'http://localhost:4566',
+    credentials: {
+      accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? 'test',
+      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? 'test',
+    },
+  });
+
+  constructor(private readonly processWager: ProcessWager) {}
+
+  async consumeOnce(waitSeconds = 2): Promise<number> {
+    const inputUrl = await this.queueUrl(this.inputName);
+    const response = await this.sqs.send(new ReceiveMessageCommand({
+      QueueUrl: inputUrl, MaxNumberOfMessages: 1,
+      WaitTimeSeconds: waitSeconds,
+      MessageSystemAttributeNames: ['ApproximateReceiveCount'],
+    }));
+    const message = response.Messages?.[0];
+    if (!message) return 0;
+    if (!message.ReceiptHandle || message.Body === undefined) {
+      throw new Error('SQS returned a message without body or receipt handle');
+    }
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    try {
+      const parsed = parseEnvelope(message.Body);
+      heartbeat = setInterval(() => {
+        void this.sqs.send(new ChangeMessageVisibilityCommand({
+          QueueUrl: inputUrl, ReceiptHandle: message.ReceiptHandle,
+          VisibilityTimeout: 60,
+        })).catch((error: unknown) => {
+          process.stderr.write(JSON.stringify({
+            level: 'error', component: 'sqs_visibility_heartbeat',
+            messageId: message.MessageId,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          }) + '\n');
+        });
+      }, this.visibilityHeartbeatMs);
+      await this.processWager.execute({
+        payload: parsed.payload, idempotencyKey: parsed.idempotencyKey,
+        correlationId: randomUUID(),
+        delivery: { consumerName: 'wager-transactions', messageId: parsed.messageId },
+      });
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      await this.ack(inputUrl, message.ReceiptHandle);
+      return 1;
+    } catch (error) {
+      if (heartbeat) clearInterval(heartbeat);
+      if (error instanceof InvalidSqsEnvelopeError
+        || error instanceof InboxMessageConflictError
+        || error instanceof WalletNotFoundError
+        || error instanceof IdempotencyConflictError
+        || error instanceof ExternalTransactionConflictError
+        || error instanceof InvalidWagerTransactionError) {
+        await this.sendToDlq(message);
+        await this.ack(inputUrl, message.ReceiptHandle);
+        return 1;
+      }
+      const receiveCount = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
+      const delay = Math.min(2 ** Math.min(receiveCount, 6), 60);
+      try {
+        await this.sqs.send(new ChangeMessageVisibilityCommand({
+          QueueUrl: inputUrl, ReceiptHandle: message.ReceiptHandle,
+          VisibilityTimeout: delay,
+        }));
+      } catch {
+        // The queue's original visibility timeout still permits redelivery.
+      }
+      process.stderr.write(JSON.stringify({
+        level: 'error', component: 'sqs_wager_consumer',
+        messageId: message.MessageId,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      }) + '\n');
+      return 0;
+    }
+  }
+
+  private async queueUrl(queueName: string): Promise<string> {
+    const response = await this.sqs.send(new GetQueueUrlCommand({ QueueName: queueName }));
+    if (!response.QueueUrl) throw new Error(`SQS did not return URL for ${queueName}`);
+    return response.QueueUrl;
+  }
+
+  private async sendToDlq(message: Message): Promise<void> {
+    const dlqUrl = await this.queueUrl(this.dlqName);
+    await this.sqs.send(new SendMessageCommand({
+      QueueUrl: dlqUrl, MessageBody: message.Body,
+      MessageGroupId: 'invalid-wager',
+      MessageDeduplicationId: message.MessageId ?? randomUUID(),
+    }));
+  }
+
+  private async ack(queueUrl: string, receiptHandle: string): Promise<void> {
+    await this.sqs.send(new DeleteMessageCommand({
+      QueueUrl: queueUrl, ReceiptHandle: receiptHandle,
+    }));
+  }
+
+  onApplicationShutdown(): void {
+    this.sqs.destroy();
+  }
+}

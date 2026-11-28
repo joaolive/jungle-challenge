@@ -14,6 +14,8 @@ import { RetryPendingReference } from './application/retry-pending-reference';
 import { PendingReferencePoller } from './infrastructure/workers/pending-reference-poller';
 import { OutboxPublisher } from './infrastructure/workers/outbox-publisher';
 import { OutboxPoller } from './infrastructure/workers/outbox-poller';
+import { SqsWagerConsumer } from './infrastructure/workers/sqs-wager-consumer';
+import { SqsWagerPoller } from './infrastructure/workers/sqs-wager-poller';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -25,6 +27,6 @@ import { OutboxPoller } from './infrastructure/workers/outbox-poller';
   controllers: [WalletController, HealthController, WagerController, ProviderWagerController],
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
-    OutboxPublisher, OutboxPoller],
+    OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller],
 })
 export class AppModule {}

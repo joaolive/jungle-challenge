@@ -4,7 +4,7 @@ Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/di
 
 ## Estado atual
 
-NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API abre e consulta wallets, lista o ledger com cursor e reconcilia o saldo a partir de um snapshot consistente. `POST /wagering/transactions` processa `BET`, `WIN`, `LOSS`, `REFUND` e `ROLLBACK` com idempotência persistida, lock da wallet, ledger e outbox atômicos. Referências fora de ordem são retomadas por um worker com backoff e prazo de 24 horas. O publicador da outbox envia eventos para `wager-events.fifo`, com reserva temporária no PostgreSQL, retry e retomada por outra instância. O consumidor SQS entra no próximo incremento.
+NestJS, Bun, PostgreSQL, MiniStack, domínio financeiro e migrations estão implementados. A API abre e consulta wallets, lista o ledger com cursor e reconcilia o saldo a partir de um snapshot consistente. `POST /wagering/transactions` processa `BET`, `WIN`, `LOSS`, `REFUND` e `ROLLBACK` com idempotência persistida, lock da wallet, ledger e outbox atômicos. Referências fora de ordem são retomadas por um worker com backoff e prazo de 24 horas. O publicador da outbox envia eventos para `wager-events.fifo`, com reserva temporária no PostgreSQL, retry e retomada por outra instância. O consumidor de `wager-transactions.fifo` usa o mesmo caso de uso da API, registra inbox no commit financeiro, confirma após o commit e envia mensagens inválidas à DLQ.
 
 ## Requisitos
 
@@ -25,6 +25,8 @@ O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicaç�
 
 O publicador da outbox roda ao iniciar a aplicação e consulta eventos pendentes a cada segundo. `OUTBOX_PUBLISHER_ENABLED=0` desliga somente esse worker; `OUTBOX_PUBLISHER_POLL_MS` ajusta o intervalo e `EVENTS_QUEUE_NAME` seleciona a fila de eventos. Mensagens usam o `eventId` como chave de deduplicação FIFO e o ID da wallet como grupo.
 
+O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desliga somente esse worker, `SQS_CONSUMER_POLL_MS` ajusta o intervalo, e `SQS_INPUT_QUEUE_NAME`/`SQS_DLQ_QUEUE_NAME` selecionam as filas. Erros transitórios deixam a mensagem sem ack e ajustam a visibilidade com backoff; a política de redrive da fila limita as tentativas a cinco. Durante o processamento, um heartbeat renova a visibilidade a cada 20 segundos (`SQS_VISIBILITY_HEARTBEAT_MS`). O processo aguarda o trabalho em andamento ao receber `SIGTERM`.
+
 `GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL e as três filas no MiniStack; responde `503` quando uma dependência não está disponível.
 
 Para acompanhar logs ou encerrar:
@@ -38,4 +40,4 @@ Para desenvolvimento fora do container, copie `.env.example` para `.env`, execut
 
 ## Próximos incrementos
 
-O caso de uso financeiro já registra a inbox na mesma transação SQL quando recebe um contexto de entrega SQS. Consumidor SQS, testes de falha e observabilidade seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.
+Testes de falha, observabilidade e documentação final seguem a ordem de [PLANO.md](PLANO.md). Autenticação externa está fora do prazo e será documentada como ponto de extensão em `ARCHITECTURE.md`.

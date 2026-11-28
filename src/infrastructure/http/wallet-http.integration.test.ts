@@ -20,6 +20,7 @@ let apiUrl: string;
 let fundedWalletId: string;
 let zeroWalletId: string;
 const previousOutboxEnabled = process.env.OUTBOX_PUBLISHER_ENABLED;
+const previousSqsConsumerEnabled = process.env.SQS_CONSUMER_ENABLED;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -44,6 +45,7 @@ beforeAll(async () => {
 
   process.env.DATABASE_URL = testUrl.toString();
   process.env.OUTBOX_PUBLISHER_ENABLED = '0';
+  process.env.SQS_CONSUMER_ENABLED = '0';
   const { AppModule } = await import('../../app.module');
   app = await NestFactory.create(AppModule, { logger: false });
   await app.listen(0, '127.0.0.1');
@@ -55,6 +57,8 @@ afterAll(async () => {
   if (app) await app.close();
   if (previousOutboxEnabled === undefined) delete process.env.OUTBOX_PUBLISHER_ENABLED;
   else process.env.OUTBOX_PUBLISHER_ENABLED = previousOutboxEnabled;
+  if (previousSqsConsumerEnabled === undefined) delete process.env.SQS_CONSUMER_ENABLED;
+  else process.env.SQS_CONSUMER_ENABLED = previousSqsConsumerEnabled;
   if (admin) {
     await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
     await admin.end();
