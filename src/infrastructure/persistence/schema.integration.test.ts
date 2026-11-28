@@ -1,0 +1,79 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { Migrator } from '@mikro-orm/migrations';
+import { MikroORM } from '@mikro-orm/postgresql';
+import { Client } from 'pg';
+
+const schema = `test_finance_${randomUUID().replaceAll('-', '')}`;
+const databaseUrl = process.env.TEST_DATABASE_URL
+  ?? 'postgresql://jungle:jungle@localhost:5432/jungle';
+const table = (name: string): string => `"${schema}"."${name}"`;
+const walletId = '00000000-0000-4000-8000-000000000001';
+const playerId = '00000000-0000-4000-8000-000000000002';
+let orm: Awaited<ReturnType<typeof MikroORM.init>>;
+let db: Client;
+
+beforeAll(async () => {
+  if (!['localhost', '127.0.0.1', 'postgres'].includes(new URL(databaseUrl).hostname)) {
+    throw new Error('Integration tests require a local PostgreSQL instance');
+  }
+  db = new Client({ connectionString: databaseUrl });
+  await db.connect();
+  await db.query(`CREATE SCHEMA "${schema}"`);
+  orm = await MikroORM.init({
+    clientUrl: databaseUrl,
+    entities: [],
+    discovery: { warnWhenNoEntities: false },
+    extensions: [Migrator],
+    migrations: { path: './migrations', pathTs: './migrations', snapshot: false },
+  });
+});
+
+afterAll(async () => {
+  if (orm) await orm.close(true);
+  if (db) {
+    await db.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await db.end();
+  }
+});
+
+describe('financial schema migration', () => {
+  test('creates all durable financial and messaging tables', async () => {
+    await orm.migrator.up({ schema });
+    const result = await db.query<{ table_name: string }>(
+      'SELECT table_name FROM information_schema.tables WHERE table_schema = $1', [schema],
+    );
+
+    expect(result.rows.map((row) => row.table_name).sort()).toEqual([
+      'inbox_messages', 'mikro_orm_migrations', 'outbox_messages',
+      'wager_transactions', 'wallet_ledger_entries', 'wallets',
+    ]);
+  });
+
+  test('rejects duplicate wallets, negative balance, and invalid currency', async () => {
+    await db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', 0, 1)`, [walletId, playerId]);
+
+    await expect(db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', 0, 1)`, [randomUUID(), playerId]))
+      .rejects.toMatchObject({ code: '23505' });
+    await expect(db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'BRL', -1, 1)`, [randomUUID(), randomUUID()]))
+      .rejects.toMatchObject({ code: '23514' });
+    await expect(db.query(`INSERT INTO ${table('wallets')}
+      (id, player_id, currency, balance_cents, version)
+      VALUES ($1, $2, 'brl', 0, 1)`, [randomUUID(), randomUUID()]))
+      .rejects.toMatchObject({ code: '23514' });
+  });
+
+  test('reverses the migration', async () => {
+    await orm.migrator.down({ to: 0, schema });
+    const result = await db.query<{ table_name: string }>(
+      'SELECT table_name FROM information_schema.tables WHERE table_schema = $1', [schema],
+    );
+    expect(result.rows.map((row) => row.table_name)).toEqual(['mikro_orm_migrations']);
+  });
+});
