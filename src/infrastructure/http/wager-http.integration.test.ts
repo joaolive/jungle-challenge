@@ -18,6 +18,7 @@ let admin: Client;
 let app: INestApplication;
 let apiUrl: string;
 let walletId: string;
+let firstTransactionId: string;
 
 beforeAll(async () => {
   if (!['localhost', '127.0.0.1', 'postgres'].includes(baseUrl.hostname)) {
@@ -78,12 +79,15 @@ describe('wager HTTP API', () => {
   test('two BETs of 80 against 100 leave one debit and balance 20', async () => {
     const first = await submit(wager('bet-1'), 'key-1');
     const second = await submit(wager('bet-2'), 'key-2');
-    const firstBody = await first.json() as { status: string; balance: { amount: string } };
+    const firstBody = await first.json() as {
+      transactionId: string; status: string; balance: { amount: string };
+    };
     const secondBody = await second.json() as { status: string; failureCode: string };
 
     expect(first.status).toBe(201);
     expect(firstBody.status).toBe('PROCESSED');
     expect(firstBody.balance.amount).toBe('20.00');
+    firstTransactionId = firstBody.transactionId;
     expect(second.status).toBe(422);
     expect(secondBody.status).toBe('REJECTED');
     expect(secondBody.failureCode).toBe('INSUFFICIENT_FUNDS');
@@ -248,5 +252,22 @@ describe('wager HTTP API', () => {
     } finally {
       await otherApp.close();
     }
+  });
+
+  test('reads a transaction by internal and provider external IDs', async () => {
+    const byId = await fetch(`${apiUrl}/wagering/transactions/${firstTransactionId}`);
+    const byExternal = await fetch(`${apiUrl}/providers/provider-1/wagering/transactions/bet-1`);
+    const missing = await fetch(`${apiUrl}/wagering/transactions/${randomUUID()}`);
+
+    expect(byId.status).toBe(200);
+    expect(await byId.json()).toMatchObject({
+      transactionId: firstTransactionId, status: 'PROCESSED', kind: 'BET',
+      money: { amount: '80.00', currency: 'BRL' },
+      balance: { amount: '20.00', currency: 'BRL' },
+    });
+    expect(byExternal.status).toBe(200);
+    expect(await byExternal.json()).toMatchObject({ transactionId: firstTransactionId });
+    expect(missing.status).toBe(404);
+    expect((await missing.json() as { code: string }).code).toBe('TRANSACTION_NOT_FOUND');
   });
 });

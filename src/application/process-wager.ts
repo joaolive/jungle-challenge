@@ -27,7 +27,7 @@ export interface ProcessWagerResult {
   idempotentReplay: boolean;
 }
 
-interface WagerRow {
+export interface WagerRow {
   id: string;
   provider_id: string | null;
   external_transaction_id: string | null;
@@ -56,7 +56,7 @@ const cents = (money: Money): string => money.toJSON().amount.replace('.', '');
 const iso = (value: Date | string | null): string | null =>
   value === null ? null : new Date(value).toISOString();
 
-function fromRow(row: WagerRow): WagerTransaction {
+export function wagerFromRow(row: WagerRow): WagerTransaction {
   return WagerTransaction.rehydrate({
     id: row.id,
     providerId: row.provider_id,
@@ -134,7 +134,7 @@ export class ProcessWager {
             select * from wager_transactions
             where provider_id = ? and external_transaction_id = ?`,
           [input.payload.providerId, referenceExternalId], 'all', context) as WagerRow[];
-        const reference = referenceRows.length === 0 ? null : fromRow(referenceRows[0]!);
+        const reference = referenceRows.length === 0 ? null : wagerFromRow(referenceRows[0]!);
         const reversalRows = reference === null ? []
           : await connection.execute<{ id: string }>(`
             select id from wager_transactions
@@ -226,7 +226,7 @@ export class ProcessWager {
       if (byKey.payload_hash !== hash) {
         throw new IdempotencyConflictError('Idempotency key has a different payload');
       }
-      return result(fromRow(byKey), true);
+      return result(wagerFromRow(byKey), true);
     }
     if (rows.length > 0) {
       throw new ExternalTransactionConflictError('External transaction ID already exists');

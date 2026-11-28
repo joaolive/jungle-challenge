@@ -1,5 +1,5 @@
-import { BadRequestException, Body, ConflictException, Controller, Headers,
-  NotFoundException, Post, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Headers,
+  NotFoundException, Param, Post, Res } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { ProcessWager, ProcessWagerResult, IdempotencyConflictError,
   ExternalTransactionConflictError } from '../../application/process-wager';
@@ -7,6 +7,8 @@ import { WalletNotFoundError } from '../../application/get-wallet';
 import { Money } from '../../domain/money';
 import { WagerPayload } from '../../domain/payload-hash';
 import { InvalidWagerTransactionError } from '../../domain/wager-transaction';
+import { GetWagerTransaction, TransactionNotFoundError,
+  WagerTransactionView } from '../../application/get-wager-transaction';
 
 const uuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -15,7 +17,30 @@ const text = (value: unknown, max: number): value is string =>
 
 @Controller('wagering/transactions')
 export class WagerController {
-  constructor(private readonly processWager: ProcessWager) {}
+  constructor(
+    private readonly processWager: ProcessWager,
+    private readonly getWagerTransaction: GetWagerTransaction,
+  ) {}
+
+  @Get(':id')
+  async get(@Param('id') id: string): Promise<WagerTransactionView> {
+    const correlationId = randomUUID();
+    if (!uuid(id)) {
+      throw new BadRequestException({
+        code: 'INVALID_PAYLOAD', message: 'Invalid transaction ID', correlationId,
+      });
+    }
+    try {
+      return await this.getWagerTransaction.byId(id);
+    } catch (error) {
+      if (error instanceof TransactionNotFoundError) {
+        throw new NotFoundException({
+          code: 'TRANSACTION_NOT_FOUND', message: error.message, correlationId,
+        });
+      }
+      throw error;
+    }
+  }
 
   @Post()
   async submit(
@@ -95,6 +120,34 @@ export class WagerController {
         });
       }
       if (error instanceof InvalidWagerTransactionError) return invalid();
+      throw error;
+    }
+  }
+}
+
+@Controller('providers/:providerId/wagering/transactions')
+export class ProviderWagerController {
+  constructor(private readonly getWagerTransaction: GetWagerTransaction) {}
+
+  @Get(':externalId')
+  async get(
+    @Param('providerId') providerId: string,
+    @Param('externalId') externalId: string,
+  ): Promise<WagerTransactionView> {
+    const correlationId = randomUUID();
+    if (!text(providerId, 64) || !text(externalId, 128)) {
+      throw new BadRequestException({
+        code: 'INVALID_PAYLOAD', message: 'Invalid transaction identifier', correlationId,
+      });
+    }
+    try {
+      return await this.getWagerTransaction.byExternal(providerId, externalId);
+    } catch (error) {
+      if (error instanceof TransactionNotFoundError) {
+        throw new NotFoundException({
+          code: 'TRANSACTION_NOT_FOUND', message: error.message, correlationId,
+        });
+      }
       throw error;
     }
   }
