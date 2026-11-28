@@ -269,6 +269,8 @@ describe('wallet HTTP API', () => {
       consistent: false,
       entryCount: 2,
     });
+    const metrics = await fetch(`${apiUrl}/metrics`);
+    expect(await metrics.text()).toContain('jungle_reconciliation_mismatch_total 1');
   });
 
   test('reports process liveness and database/SQS readiness', async () => {
@@ -319,6 +321,42 @@ describe('wallet HTTP API', () => {
       if (customApp) await customApp.close();
       if (originalName === undefined) delete process.env.SQS_INPUT_QUEUE_NAME;
       else process.env.SQS_INPUT_QUEUE_NAME = originalName;
+    }
+  });
+
+  test('returns 503 for a wallet read when PostgreSQL is unreachable', async () => {
+    const originalDatabase = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = 'postgresql://jungle:jungle@127.0.0.1:1/jungle';
+    let unavailableApp: INestApplication | undefined;
+    try {
+      const { AppModule } = await import('../../app.module');
+      unavailableApp = await NestFactory.create(AppModule, { logger: false });
+      await unavailableApp.listen(0, '127.0.0.1');
+      const address = unavailableApp.getHttpServer().address() as { port: number };
+      const response = await fetch(`http://127.0.0.1:${address.port}/wallets/${fundedWalletId}`);
+      expect(response.status).toBe(503);
+      expect((await response.json() as { code: string }).code).toBe('DEPENDENCY_UNAVAILABLE');
+      const opening = await fetch(`http://127.0.0.1:${address.port}/wallets`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          playerId: randomUUID(), initialBalance: { amount: '1.00', currency: 'BRL' },
+        }),
+      });
+      expect(opening.status).toBe(503);
+      const wager = await fetch(`http://127.0.0.1:${address.port}/wagering/transactions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'Idempotency-Key': 'db-outage-key' },
+        body: JSON.stringify({
+          providerId: 'provider-1', externalTransactionId: 'db-outage',
+          playerId, walletId: fundedWalletId, roundId: 'round-1', gameId: 'game-1',
+          kind: 'BET', money: { amount: '1.00', currency: 'BRL' },
+        }),
+      });
+      expect(wager.status).toBe(503);
+    } finally {
+      if (unavailableApp) await unavailableApp.close();
+      if (originalDatabase === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = originalDatabase;
     }
   });
 });

@@ -201,6 +201,17 @@ describe('wager HTTP API', () => {
     expect(await wallet.json()).toMatchObject({ balance: { amount: '30.00' } });
   });
 
+  test('rejects a self-referencing refund immediately', async () => {
+    const response = await submit({
+      ...wager('self-refund'), kind: 'REFUND',
+      referenceExternalTransactionId: 'self-refund',
+    }, 'self-refund-key');
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      status: 'REJECTED', failureCode: 'REFERENCE_SELF',
+    });
+  });
+
   test('50 parallel replays create one transaction and no extra ledger', async () => {
     const payload = { ...wager('loss-parallel', '0.00'), kind: 'LOSS' };
     const responses = await Promise.all(Array.from({ length: 50 }, () =>
@@ -270,6 +281,52 @@ describe('wager HTTP API', () => {
       }
     } finally {
       await otherApp.close();
+    }
+  });
+
+  test('retries the whole transaction after a PostgreSQL deadlock error', async () => {
+    const player = randomUUID();
+    const opening = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: player, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const targetWalletId = (await opening.json() as { id: string }).id;
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      await db.query('create sequence retry_deadlock_seq');
+      await db.query(`create function raise_deadlock_once() returns trigger
+        language plpgsql as $$
+        begin
+          if nextval('retry_deadlock_seq') = 1 then
+            raise exception 'injected deadlock' using errcode = '40P01';
+          end if;
+          return new;
+        end;
+        $$`);
+      await db.query(`create trigger retry_deadlock_once before update on wallets
+        for each row execute function raise_deadlock_once()`);
+      const response = await submit({
+        providerId: 'provider-1', externalTransactionId: 'retry-deadlock',
+        playerId: player, walletId: targetWalletId,
+        roundId: 'round-deadlock', gameId: 'game-1', kind: 'BET',
+        money: { amount: '80.00', currency: 'BRL' },
+      }, 'retry-deadlock-key');
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({
+        status: 'PROCESSED', balance: { amount: '20.00' },
+      });
+      const count = await db.query<{ count: string }>(`
+        select count(*)::text from wallet_ledger_entries where wallet_id = $1`,
+      [targetWalletId]);
+      expect(count.rows[0]?.count).toBe('2');
+    } finally {
+      await db.query('drop trigger if exists retry_deadlock_once on wallets');
+      await db.query('drop function if exists raise_deadlock_once()');
+      await db.query('drop sequence if exists retry_deadlock_seq');
+      await db.end();
     }
   });
 
@@ -518,6 +575,33 @@ describe('wager HTTP API', () => {
     } finally {
       await db.end();
     }
+  });
+
+  test('keeps the wallet currency in a rejected mismatch snapshot and replay', async () => {
+    const service = app.get(ProcessWager);
+    const payload = {
+      providerId: 'provider-1', externalTransactionId: `currency-${randomUUID()}`,
+      playerId, walletId, roundId: 'round-currency', gameId: 'game-1',
+      kind: 'BET' as const, money: { amount: '1.00', currency: 'USD' },
+    };
+    const input = {
+      payload, idempotencyKey: `currency-key-${randomUUID()}`,
+      correlationId: randomUUID(),
+    };
+    const first = await service.execute(input);
+    const replay = await service.execute(input);
+    expect(first).toMatchObject({
+      status: 'REJECTED', failureCode: 'CURRENCY_MISMATCH',
+      balance: { amount: expect.any(String), currency: 'BRL' },
+    });
+    expect(replay).toMatchObject({
+      transactionId: first.transactionId, idempotentReplay: true,
+      balance: first.balance,
+    });
+    const response = await fetch(`${apiUrl}/wagering/transactions/${first.transactionId}`);
+    expect(await response.json()).toMatchObject({
+      money: { amount: '1.00', currency: 'USD' }, balance: first.balance,
+    });
   });
 
   test('failed SQS delivery rolls back its inbox row', async () => {

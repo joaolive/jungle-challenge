@@ -142,7 +142,9 @@ export class WagerTransaction {
 
   reject(code: string, balance: Money, at: string): WagerTransaction {
     this.assertPending();
-    this.assertBalanceCurrency(balance);
+    if (balance.isNegative()) {
+      throw new InvalidWagerTransactionError('Invalid result balance');
+    }
     if (!code) {
       throw new InvalidWagerTransactionError('Failure code is required');
     }

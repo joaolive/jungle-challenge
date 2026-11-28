@@ -9,6 +9,7 @@ export class MetricsRegistry {
   private sqsRetries = 0;
   private dlqMessages = 0;
   private lockConflicts = 0;
+  private reconciliationMismatches = 0;
   private durationCount = 0;
   private durationSum = 0;
   private readonly durationBuckets = buckets.map(() => 0);
@@ -16,6 +17,7 @@ export class MetricsRegistry {
   duplicate(source: Source): void { this.duplicates[source] += 1; }
   sqsRetry(): void { this.sqsRetries += 1; }
   dlqMessage(): void { this.dlqMessages += 1; }
+  reconciliationMismatch(): void { this.reconciliationMismatches += 1; }
 
   lockConflict(error: unknown): void {
     const code = this.errorCode(error);
@@ -44,6 +46,8 @@ export class MetricsRegistry {
       `jungle_dlq_messages_total ${this.dlqMessages}`,
       '# TYPE jungle_lock_conflicts_total counter',
       `jungle_lock_conflicts_total ${this.lockConflicts}`,
+      '# TYPE jungle_reconciliation_mismatch_total counter',
+      `jungle_reconciliation_mismatch_total ${this.reconciliationMismatches}`,
       '# TYPE jungle_wager_processing_seconds histogram',
       ...buckets.map((bucket, index) =>
         `jungle_wager_processing_seconds_bucket{le="${bucket}"} ${this.durationBuckets[index]}`),

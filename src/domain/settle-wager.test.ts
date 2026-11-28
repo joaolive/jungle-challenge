@@ -134,4 +134,43 @@ describe('settleWager', () => {
     expect(mismatch.movement).toBeNull();
     expect(repeated.movement).toBeNull();
   });
+
+  test('rejects self-reference immediately instead of leaving it pending', () => {
+    const result = settle(tx('REFUND', '80.00', 'refund-external'));
+    expect(result.transaction.status).toBe('REJECTED');
+    expect(result.transaction.state.failureCode).toBe('REFERENCE_SELF');
+    expect(result.movement).toBeNull();
+  });
+
+  test('uses the contracted failure codes for player, context and reference kind', () => {
+    const foreignPlayer = Wallet.open({
+      id: 'wallet-1', playerId: 'other-player', balance: brl('100.00'), createdAt: at,
+    });
+    const wrongContext = WagerTransaction.rehydrate({
+      ...referenceBet().state, roundId: 'other-round',
+    });
+    const wrongKind = tx('WIN', '80.00').process(brl('180.00'), at);
+
+    expect(settle(tx('BET', '1.00'), { wallet: foreignPlayer })
+      .transaction.state.failureCode).toBe('PLAYER_WALLET_MISMATCH');
+    expect(settle(tx('REFUND', '80.00', 'bet-external'), { reference: wrongContext })
+      .transaction.state.failureCode).toBe('REFERENCE_CONTEXT_MISMATCH');
+    expect(settle(tx('REFUND', '80.00', 'win-external'), { reference: wrongKind })
+      .transaction.state.failureCode).toBe('REFERENCE_KIND_INVALID');
+  });
+
+  test('rejects a different currency with a snapshot in the wallet currency', () => {
+    const usd = Money.from({ amount: '1.00', currency: 'USD' });
+    const foreignCurrency = WagerTransaction.rehydrate({
+      ...tx('BET', '1.00').state, money: usd,
+    });
+    const result = settle(foreignCurrency);
+
+    expect(result.transaction.status).toBe('REJECTED');
+    expect(result.transaction.state.failureCode).toBe('CURRENCY_MISMATCH');
+    expect(result.transaction.state.resultBalance?.toJSON()).toEqual({
+      amount: '100.00', currency: 'BRL',
+    });
+    expect(result.movement).toBeNull();
+  });
 });

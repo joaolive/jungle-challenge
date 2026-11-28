@@ -37,7 +37,9 @@ export class RetryPendingReference {
         [walletId], 'all', context) as WalletRow[];
       if (wallets.length === 0) return false;
       const rows = await connection.execute<WagerRow>(
-        'select * from wager_transactions where id = ? for update',
+        `select t.*, w.currency as wallet_currency
+         from wager_transactions t join wallets w on w.id = t.wallet_id
+         where t.id = ? for update of t`,
         [id], 'all', context) as WagerRow[];
       const row = rows[0];
       if (!row || row.status !== 'PENDING_REFERENCE'
@@ -48,8 +50,9 @@ export class RetryPendingReference {
       const externalReferenceId = transaction.state.referenceExternalTransactionId;
       const references = externalReferenceId === null ? []
         : await connection.execute<WagerRow>(`
-          select * from wager_transactions
-          where provider_id = ? and external_transaction_id = ?`,
+          select t.*, w.currency as wallet_currency
+          from wager_transactions t join wallets w on w.id = t.wallet_id
+          where t.provider_id = ? and t.external_transaction_id = ?`,
         [row.provider_id, externalReferenceId], 'all', context) as WagerRow[];
       const reference = references.length === 0 ? null : wagerFromRow(references[0]!);
       const reversals = reference === null ? []

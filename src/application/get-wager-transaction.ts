@@ -53,7 +53,9 @@ export class GetWagerTransaction {
   async byId(id: string): Promise<WagerTransactionView> {
     const em = this.orm.em.fork();
     const rows = await em.getConnection().execute<WagerRow>(
-      'select * from wager_transactions where id = ?', [id], 'all',
+      `select t.*, w.currency as wallet_currency
+       from wager_transactions t join wallets w on w.id = t.wallet_id
+       where t.id = ?`, [id], 'all',
       em.getTransactionContext()) as WagerRow[];
     if (rows.length === 0) throw new TransactionNotFoundError('Transaction not found');
     return view(wagerFromRow(rows[0]!));
@@ -62,8 +64,9 @@ export class GetWagerTransaction {
   async byExternal(providerId: string, externalId: string): Promise<WagerTransactionView> {
     const em = this.orm.em.fork();
     const rows = await em.getConnection().execute<WagerRow>(`
-      select * from wager_transactions
-      where provider_id = ? and external_transaction_id = ?`,
+      select t.*, w.currency as wallet_currency
+      from wager_transactions t join wallets w on w.id = t.wallet_id
+      where t.provider_id = ? and t.external_transaction_id = ?`,
     [providerId, externalId], 'all', em.getTransactionContext()) as WagerRow[];
     if (rows.length === 0) throw new TransactionNotFoundError('Transaction not found');
     return view(wagerFromRow(rows[0]!));

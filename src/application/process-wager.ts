@@ -9,6 +9,7 @@ import { WagerTransaction, WagerTransactionState, WagerStatus } from '../domain/
 import { WalletBalanceChanged, WagerTransactionPendingReference,
   WagerTransactionProcessed, WagerTransactionRejected } from '../domain/integration-events';
 import { WalletNotFoundError, WalletRow, walletFromRow } from './get-wallet';
+import { isRetryableTransactionError } from './database-errors';
 
 export class IdempotencyConflictError extends Error {}
 export class ExternalTransactionConflictError extends Error {}
@@ -42,6 +43,7 @@ export interface WagerRow {
   kind: WagerTransactionState['kind'];
   amount_cents: string;
   currency: string;
+  wallet_currency?: string;
   reference_external_transaction_id: string | null;
   reference_transaction_id: string | null;
   status: WagerStatus;
@@ -76,7 +78,7 @@ export function wagerFromRow(row: WagerRow): WagerTransaction {
     status: row.status,
     failureCode: row.failure_code,
     resultBalance: row.result_balance_cents === null
-      ? null : Money.fromCents(row.result_balance_cents, row.currency),
+      ? null : Money.fromCents(row.result_balance_cents, row.wallet_currency ?? row.currency),
     processedAt: iso(row.processed_at),
     retryCount: row.retry_count,
     nextAttemptAt: iso(row.next_attempt_at),
@@ -100,7 +102,7 @@ function result(transaction: WagerTransaction, idempotentReplay: boolean): Proce
 export class ProcessWager {
   constructor(@Inject(MikroORM) private readonly orm: MikroORM) {}
 
-  async execute(input: ProcessWagerInput): Promise<ProcessWagerResult> {
+  async execute(input: ProcessWagerInput, retryAttempt = 0): Promise<ProcessWagerResult> {
     const hash = hashWagerPayload(input.payload);
     const preexisting = input.delivery ? null
       : await this.findExisting(this.orm.em.fork(), input, hash);
@@ -135,8 +137,9 @@ export class ProcessWager {
         const referenceExternalId = transaction.state.referenceExternalTransactionId;
         const referenceRows = referenceExternalId === null ? []
           : await connection.execute<WagerRow>(`
-            select * from wager_transactions
-            where provider_id = ? and external_transaction_id = ?`,
+            select t.*, w.currency as wallet_currency
+            from wager_transactions t join wallets w on w.id = t.wallet_id
+            where t.provider_id = ? and t.external_transaction_id = ?`,
           [input.payload.providerId, referenceExternalId], 'all', context) as WagerRow[];
         const reference = referenceRows.length === 0 ? null : wagerFromRow(referenceRows[0]!);
         const reversalRows = reference === null ? []
@@ -218,6 +221,11 @@ export class ProcessWager {
           return existing;
         }
       }
+      if (isRetryableTransactionError(error) && retryAttempt < 2) {
+        const jitterMs = 10 + Math.floor(Math.random() * 20) * (retryAttempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, jitterMs));
+        return this.execute(input, retryAttempt + 1);
+      }
       throw error;
     }
   }
@@ -245,8 +253,10 @@ export class ProcessWager {
     em: EntityManager, input: ProcessWagerInput, hash: string,
   ): Promise<ProcessWagerResult | null> {
     const rows = await em.getConnection().execute<WagerRow>(`
-      select * from wager_transactions
-      where idempotency_key = ? or (provider_id = ? and external_transaction_id = ?)`,
+      select t.*, w.currency as wallet_currency
+      from wager_transactions t join wallets w on w.id = t.wallet_id
+      where t.idempotency_key = ?
+        or (t.provider_id = ? and t.external_transaction_id = ?)`,
     [input.idempotencyKey, input.payload.providerId,
       input.payload.externalTransactionId], 'all', em.getTransactionContext()) as WagerRow[];
     const byKey = rows.find((row) => row.idempotency_key === input.idempotencyKey);

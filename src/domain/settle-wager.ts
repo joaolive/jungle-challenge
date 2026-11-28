@@ -28,12 +28,13 @@ export function settleWager(input: SettleWagerInput): SettleWagerResult {
   });
 
   if (wallet.id !== current.walletId) return rejected('WALLET_MISMATCH');
-  if (wallet.playerId !== current.playerId) return rejected('PLAYER_MISMATCH');
+  if (wallet.playerId !== current.playerId) return rejected('PLAYER_WALLET_MISMATCH');
   if (wallet.balance.currency !== current.money.currency) return rejected('CURRENCY_MISMATCH');
 
   const referenceId = current.referenceExternalTransactionId;
   const reference = input.reference ?? null;
   if (referenceId !== null) {
+    if (referenceId === current.externalTransactionId) return rejected('REFERENCE_SELF');
     if (current.status === 'PENDING_REFERENCE' && current.expiresAt !== null
       && at >= current.expiresAt) {
       return rejected(reference === null ? 'REFERENCE_NOT_FOUND' : 'REFERENCE_TIMEOUT');
@@ -60,13 +61,13 @@ export function settleWager(input: SettleWagerInput): SettleWagerResult {
       || referenced.playerId !== current.playerId
       || referenced.roundId !== current.roundId
       || referenced.money.currency !== current.money.currency) {
-      return rejected('REFERENCE_IDENTITY_MISMATCH');
+      return rejected('REFERENCE_CONTEXT_MISMATCH');
     }
     const validKind = current.kind === 'WIN' || current.kind === 'REFUND'
       ? referenced.kind === 'BET'
       : current.kind === 'ROLLBACK'
         && (referenced.kind === 'BET' || referenced.kind === 'WIN' || referenced.kind === 'REFUND');
-    if (!validKind) return rejected('REFERENCE_KIND_MISMATCH');
+    if (!validKind) return rejected('REFERENCE_KIND_INVALID');
     if ((current.kind === 'REFUND' || current.kind === 'ROLLBACK')
       && !current.money.equals(referenced.money)) {
       return rejected('REFERENCE_AMOUNT_MISMATCH');

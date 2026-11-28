@@ -1,5 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, Headers,
-  NotFoundException, Param, Post, Res } from '@nestjs/common';
+  NotFoundException, Param, Post, Res, UseGuards } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { ProcessWager, ProcessWagerResult, IdempotencyConflictError,
   ExternalTransactionConflictError } from '../../application/process-wager';
@@ -11,6 +11,8 @@ import { GetWagerTransaction, TransactionNotFoundError,
   WagerTransactionView } from '../../application/get-wager-transaction';
 import { MetricsRegistry } from '../observability/metrics-registry';
 import { StructuredLogger } from '../observability/structured-logger';
+import { rethrowDatabaseUnavailable } from './database-error-response';
+import { ProviderIdentityGuard } from './provider-identity.guard';
 
 const uuid = (value: string): boolean =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -18,6 +20,7 @@ const text = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 
 @Controller('wagering/transactions')
+@UseGuards(ProviderIdentityGuard)
 export class WagerController {
   constructor(
     private readonly processWager: ProcessWager,
@@ -42,6 +45,7 @@ export class WagerController {
           code: 'TRANSACTION_NOT_FOUND', message: error.message, correlationId,
         });
       }
+      rethrowDatabaseUnavailable(error, correlationId);
       throw error;
     }
   }
@@ -136,6 +140,7 @@ export class WagerController {
         });
       }
       if (error instanceof InvalidWagerTransactionError) return invalid();
+      rethrowDatabaseUnavailable(error, correlationId);
       throw error;
     } finally {
       this.metrics.duration((performance.now() - startedAt) / 1000);
@@ -144,6 +149,7 @@ export class WagerController {
 }
 
 @Controller('providers/:providerId/wagering/transactions')
+@UseGuards(ProviderIdentityGuard)
 export class ProviderWagerController {
   constructor(private readonly getWagerTransaction: GetWagerTransaction) {}
 
@@ -166,6 +172,7 @@ export class ProviderWagerController {
           code: 'TRANSACTION_NOT_FOUND', message: error.message, correlationId,
         });
       }
+      rethrowDatabaseUnavailable(error, correlationId);
       throw error;
     }
   }
