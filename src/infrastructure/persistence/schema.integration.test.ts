@@ -160,6 +160,46 @@ describe('financial schema migration', () => {
     await expect(db.query('COMMIT')).rejects.toMatchObject({ code: '23514' });
   });
 
+  test('keeps ledger entries immutable after creation', async () => {
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`UPDATE ${table('wallet_ledger_entries')}
+        SET created_at = created_at + interval '1 second' WHERE id = $1`, [openingLedgerId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`DELETE FROM ${table('wallet_ledger_entries')}
+        WHERE id = $1`, [openingLedgerId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
+  test('keeps terminal transaction identity and result immutable', async () => {
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`UPDATE ${table('wager_transactions')}
+        SET result_balance_cents = 9999 WHERE id = $1`, [openingId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`UPDATE ${table('wager_transactions')}
+        SET amount_cents = 9999 WHERE id = $1`, [openingId]))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
   test('reverses the migration', async () => {
     await orm.migrator.down({ to: 0, schema });
     const result = await db.query<{ table_name: string }>(
