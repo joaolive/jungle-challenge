@@ -10,6 +10,7 @@ import { WalletNotFoundError } from '../../application/get-wallet';
 import { Money } from '../../domain/money';
 import { WagerPayload } from '../../domain/payload-hash';
 import { InvalidWagerTransactionError } from '../../domain/wager-transaction';
+import { MetricsRegistry } from '../observability/metrics-registry';
 
 class InvalidSqsEnvelopeError extends Error {}
 
@@ -107,7 +108,10 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
     },
   });
 
-  constructor(private readonly processWager: ProcessWager) {}
+  constructor(
+    private readonly processWager: ProcessWager,
+    private readonly metrics: MetricsRegistry,
+  ) {}
 
   async consumeOnce(waitSeconds = 2): Promise<number> {
     const inputUrl = await this.queueUrl(this.inputName);
@@ -122,6 +126,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       throw new Error('SQS returned a message without body or receipt handle');
     }
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const startedAt = performance.now();
     try {
       const parsed = parseEnvelope(message.Body);
       heartbeat = setInterval(() => {
@@ -136,11 +141,12 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
           }) + '\n');
         });
       }, this.visibilityHeartbeatMs);
-      await this.processWager.execute({
+      const result = await this.processWager.execute({
         payload: parsed.payload, idempotencyKey: parsed.idempotencyKey,
         correlationId: randomUUID(),
         delivery: { consumerName: 'wager-transactions', messageId: parsed.messageId },
       });
+      if (result.idempotentReplay) this.metrics.duplicate('sqs');
       clearInterval(heartbeat);
       heartbeat = undefined;
       await this.ack(inputUrl, message.ReceiptHandle);
@@ -154,10 +160,13 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         || error instanceof ExternalTransactionConflictError
         || error instanceof InvalidWagerTransactionError) {
         await this.sendToDlq(message);
+        this.metrics.dlqMessage();
         await this.ack(inputUrl, message.ReceiptHandle);
         return 1;
       }
       const receiveCount = Number(message.Attributes?.ApproximateReceiveCount ?? '1');
+      this.metrics.sqsRetry();
+      this.metrics.lockConflict(error);
       const delay = Math.min(2 ** Math.min(receiveCount, 6), 60);
       try {
         await this.sqs.send(new ChangeMessageVisibilityCommand({
@@ -173,6 +182,8 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         errorName: error instanceof Error ? error.name : 'UnknownError',
       }) + '\n');
       return 0;
+    } finally {
+      this.metrics.duration((performance.now() - startedAt) / 1000);
     }
   }
 

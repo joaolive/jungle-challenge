@@ -46,6 +46,7 @@ let consumer: SqsWagerConsumer;
 let inputUrl: string;
 let dlqUrl: string;
 let walletId: string;
+let apiUrl: string;
 const playerId = randomUUID();
 
 beforeAll(async () => {
@@ -92,7 +93,8 @@ beforeAll(async () => {
   await app.listen(0, '127.0.0.1');
   consumer = app.get(SqsWagerConsumer);
   const address = app.getHttpServer().address() as { port: number };
-  const response = await fetch(`http://127.0.0.1:${address.port}/wallets`, {
+  apiUrl = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${apiUrl}/wallets`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ playerId, initialBalance: { amount: '100.00', currency: 'BRL' } }),
   });
@@ -258,5 +260,16 @@ describe('SQS wager consumer with MiniStack', () => {
       if (processing) expect(await processing).toBe(1);
     }
     expect(duplicateDelivery).toBe(0);
+  });
+
+  test('reports SQS duplicates and DLQ sends without message contents', async () => {
+    const response = await fetch(`${apiUrl}/metrics`);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(body).toMatch(/jungle_duplicate_messages_total\{source="sqs"\} [1-9][0-9]*/);
+    expect(body).toContain('jungle_dlq_messages_total 2');
+    expect(body).toContain('jungle_wager_processing_seconds_count');
+    expect(body).not.toContain('broken-json');
+    expect(body).not.toContain(walletId);
   });
 });

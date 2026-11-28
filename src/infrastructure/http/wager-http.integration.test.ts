@@ -490,4 +490,16 @@ describe('wager HTTP API', () => {
       await db.end();
     }
   });
+
+  test('exposes status, duplicate, retry and outbox lag metrics without financial payloads', async () => {
+    const response = await fetch(`${apiUrl}/metrics`);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('jungle_wager_transactions{status="PROCESSED"}');
+    expect(body).toContain('jungle_duplicate_messages_total{source="http"}');
+    expect(body).toContain('jungle_outbox_lag_seconds');
+    expect(body).toContain('jungle_outbox_retries');
+    expect(body).not.toContain('80.00');
+    expect(body).not.toContain(walletId);
+  });
 });

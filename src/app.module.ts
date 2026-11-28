@@ -16,6 +16,8 @@ import { OutboxPublisher } from './infrastructure/workers/outbox-publisher';
 import { OutboxPoller } from './infrastructure/workers/outbox-poller';
 import { SqsWagerConsumer } from './infrastructure/workers/sqs-wager-consumer';
 import { SqsWagerPoller } from './infrastructure/workers/sqs-wager-poller';
+import { MetricsRegistry } from './infrastructure/observability/metrics-registry';
+import { MetricsController } from './infrastructure/http/metrics.controller';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -24,9 +26,11 @@ import { SqsWagerPoller } from './infrastructure/workers/sqs-wager-poller';
       clientUrl: process.env.DATABASE_URL ?? 'postgresql://jungle:jungle@localhost:5432/jungle',
     }),
   })],
-  controllers: [WalletController, HealthController, WagerController, ProviderWagerController],
+  controllers: [WalletController, HealthController, WagerController,
+    ProviderWagerController, MetricsController],
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
-    OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller],
+    OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller,
+    MetricsRegistry],
 })
 export class AppModule {}
