@@ -33,6 +33,8 @@ O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desl
 
 Os logs operacionais são JSON e incluem IDs de correlação, mensagem, transação e wallet quando disponíveis. Não registram montantes, saldos nem corpos de mensagem. `LOG_ENABLED=0` desliga esses logs, principalmente para execução dos testes.
 
+A suíte de integração inicia três processos Bun independentes sobre um banco descartável. Ela verifica concorrência na mesma wallet, progresso em wallets distintas e publicação dos eventos pendentes por uma instância substituta após encerrar a primeira.
+
 Para acompanhar logs ou encerrar:
 
 ```sh
