@@ -1,40 +1,48 @@
 # Revisão de segurança
 
-**Veredito: NO-GO para exposição pública ou dados reais.** O desafio aceita a ausência de IdP nesta entrega de dois dias; esta configuração serve apenas para demonstração local. O Compose vincula as portas a `127.0.0.1`, mas isso não substitui autenticação e autorização.
+**Veredito: NO-GO para exposição pública ou dados reais.** O desafio aceita a ausência de IdP nesta entrega de dois dias; esta configuração serve apenas para demonstração local. O Compose vincula as portas a `127.0.0.1`, mas isso não substitui autenticação e autorização. Auditoria completa dos blocos A–G da skill `seguranca`, após a suíte de 130 testes passar.
 
 ## Achados confirmados
 
-### [SEC-12] Guard permissivo nas rotas de domínio — Crítica
+### [SEC-12] Guard permissivo nas rotas de domínio — Crítica — confirmado
 
-- **Onde:** `src/infrastructure/http/provider-identity.guard.ts:6`, `src/infrastructure/http/wallet.controller.ts:22`, `src/infrastructure/http/wager.controller.ts:23`.
+- **Onde:** `src/infrastructure/http/provider-identity.guard.ts`, `src/infrastructure/http/wallet.controller.ts`, `src/infrastructure/http/wager.controller.ts`.
 - **Evidência:** `canActivate()` retorna `true` sem verificar credenciais ou vincular `playerId`/`providerId` a uma identidade.
 - **Exploração:** se a API for alcançável, qualquer cliente pode abrir uma wallet com `initialBalance` e enviar `WIN` com crédito arbitrário, além de submeter operações como outro provedor. O saldo segue coerente com o ledger, mas a origem do comando não é confiável.
 - **Correção:** integrar um IdP OIDC e fazer o guard validar assinatura, issuer, audience, expiração e claims; exigir vínculo do principal com o player e o provider em todas as rotas de domínio.
-- **Prova:** inspeção do guard e de `src/infrastructure/http/wallet.controller.ts:119`/`src/infrastructure/http/wager.controller.ts:98`. A demonstração foi mantida permissiva conforme `desafio.md` §2; o risco fica explícito no README e na arquitetura.
+- **Prova:** `canActivate()` retorna `true`; os POSTs aceitam `playerId`, `providerId` e `initialBalance`/`WIN` do corpo. A demonstração foi mantida permissiva conforme `desafio.md` §2; o risco fica explícito no README e na arquitetura.
 
-### [SEC-13] Leitura de wallet e transação por ID sem autorização — Crítica (CWE-639)
+### [SEC-13] Leitura de wallet e transação por ID sem autorização (CWE-639) — Crítica — confirmado
 
-- **Onde:** `src/infrastructure/http/wallet.controller.ts:33`, `src/infrastructure/http/wager.controller.ts:32`, `src/infrastructure/http/wager.controller.ts:156`.
+- **Onde:** `src/infrastructure/http/wallet.controller.ts`, `src/infrastructure/http/wager.controller.ts`, `src/application/get-wager-transaction.ts`.
 - **Evidência:** as rotas aceitam IDs fornecidos pelo cliente; o guard acima não autentica o titular nem o provider. IDs válidos conhecidos podem ser consultados por terceiros.
 - **Exploração:** um cliente com ID obtido de logs, evento ou outra fonte lê saldo, ledger e resultado de outra pessoa.
 - **Correção:** filtrar cada consulta pelo player/provider autenticado e responder `403` ou `404` quando o recurso não pertencer ao principal.
 - **Prova:** inspeção dos controllers e dos casos de uso de leitura. Não há duas identidades de teste porque o perfil atual não implementa contas.
 
-### [SEC-26] Transporte e cabeçalhos de produção ausentes — Média
+### [SEC-32] Criação e métricas públicas sem quota — Alta — confirmado
 
-- **Onde:** `src/main.ts:7`, `compose.yaml:63`.
-- **Evidência:** a aplicação escuta HTTP local, sem terminação TLS ou cabeçalhos como HSTS e `X-Content-Type-Options` configurados no repositório.
+- **Onde:** `src/infrastructure/http/wallet.controller.ts`, `src/infrastructure/http/metrics.controller.ts`.
+- **Evidência:** `POST /wallets` cria linhas para UUIDs arbitrários sem limite por origem. `GET /metrics` é público e faz agregações de tabelas financeiras e outbox em toda requisição; `curl` local recebeu `200` sem credenciais.
+- **Exploração:** um cliente que alcance a API pode crescer o banco e consumir CPU/I/O com muitas requisições pequenas.
+- **Correção:** restringir métricas ao coletor, autenticar comandos e aplicar quotas por provedor e por origem; preservar os contadores históricos se a outbox for arquivada.
+- **Prova:** inspeção das rotas e consultas de `/metrics` e requisição HTTP local sem autenticação. Não foi executado teste de carga destrutivo.
+
+### [SEC-20] Aplicação usa superusuário PostgreSQL — Média — confirmado
+
+- **Onde:** `compose.yaml` (serviços `postgres` e `app`).
+- **Evidência:** `POSTGRES_USER=jungle` cria um superusuário e a aplicação usa a mesma conta; `select rolsuper from pg_roles where rolname='jungle'` retornou `true` no ambiente local.
+- **Exploração:** caso o processo seja comprometido, essa conta pode contornar controles financeiros no banco.
+- **Correção:** criar conta de runtime sem privilégios administrativos e separar a conta de migrations.
+- **Prova:** Compose e consulta local ao catálogo de roles PostgreSQL.
+
+### [SEC-26] Transporte e cabeçalhos de produção ausentes — Média — confirmado
+
+- **Onde:** `src/main.ts`, `compose.yaml`.
+- **Evidência:** a aplicação escuta HTTP local, sem terminação TLS ou cabeçalhos como HSTS, `X-Content-Type-Options` e CSP configurados no repositório. Resposta local ainda expõe `X-Powered-By: Express`.
 - **Exploração:** em implantação pública sem proxy seguro, tráfego e respostas ficam sem proteção adequada.
 - **Correção:** exigir TLS em proxy confiável, acrescentar cabeçalhos de segurança e manter a API em rede privada até a integração de identidade.
-- **Prova:** inspeção do bootstrap e do Compose. A porta do Compose está limitada a `127.0.0.1` no perfil entregue.
-
-### [SEC-32] Sem limite de requisições por identidade — Média
-
-- **Onde:** `src/infrastructure/http/wallet.controller.ts:89`, `src/infrastructure/http/wager.controller.ts:53`.
-- **Evidência:** não há throttling ou quota nas rotas que criam wallet e comandos financeiros. O limite de corpo evita payload grande, mas não volume de requisições pequenas.
-- **Exploração:** se exposta, a API pode sofrer abuso de processamento e crescimento de banco/fila.
-- **Correção:** após autenticação, aplicar quota por provider e limites de entrada no gateway, com métricas de rejeição.
-- **Prova:** inspeção dos controllers e do bootstrap; não foi feito teste de carga destrutivo.
+- **Prova:** inspeção do bootstrap e do Compose e resposta HTTP local. A porta do Compose está limitada a `127.0.0.1` no perfil entregue.
 
 ## Matriz Go/No-Go do checklist
 
@@ -45,9 +53,9 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-01 segredos | ✅ | Busca no código e histórico encontrou apenas credenciais locais de exemplo (`test`/`jungle`). |
 | SEC-02 arquivos sensíveis | ✅ | `.gitignore` cobre `.env`, `*.pem` e `*.key`; só `.env.example` está versionado. |
 | SEC-03 segredo no navegador | N/A | Não há frontend. |
-| SEC-04 superfície | ❌ | Rotas financeiras e `/metrics` não têm autorização; ver SEC-12. |
-| SEC-05 dependências | ⚠️ | Não há auditoria de dependências repetível configurada como gate no projeto. |
-| SEC-06 limite de entrada | ✅ | Corpo JSON bruto limitado a 64 KiB em `src/main.ts`; requisição local de 66 KiB recebeu `413`. Campos e envelope SQS têm validação no servidor. |
+| SEC-04 superfície | ❌ | Rotas financeiras e `/metrics` não têm autorização; ver SEC-12/32. |
+| SEC-05 dependências | ⚠️ | `bun pm scan` informou que não há scanner configurado; CVEs das dependências não foram verificados. |
+| SEC-06 limite de entrada | ✅ | Corpo JSON bruto acima de 64 KiB recebe `400 INVALID_PAYLOAD`; campos e envelope SQS são validados no servidor. |
 | SEC-07 upload | N/A | Não há upload. |
 | SEC-08 mídia externa | N/A | Não há mídia. |
 | SEC-09 injeção/XSS | ✅ | SQL usa parâmetros; não há HTML ou comando shell construído a partir da API. |
@@ -61,9 +69,9 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-17 confiança no cliente | ❌ | Valores e identidades são validados estruturalmente, mas a origem de crédito não é autenticada; ver SEC-12. |
 | SEC-18 afiliados | N/A | Não há afiliados. |
 | SEC-19 casos limite | ✅ | Testes cobrem zero, negativos, overflow, saldo insuficiente e referências inválidas. |
-| SEC-20 segurança por padrão | ❌ | Atomicidade, validação em camadas, usuário não-root e ambientes de teste isolados; falta identidade, menor privilégio de produção e TLS. |
-| SEC-21 separação | ✅ | Domínio, aplicação e infraestrutura separados; SQL transacional reside nos casos de uso. |
-| SEC-22 integração | ✅ | Suíte em PostgreSQL/MiniStack descartáveis: 120 testes, incluindo três processos e morte antes do ack. |
+| SEC-20 segurança por padrão | ❌ | Usuário PostgreSQL do runtime é superusuário; também faltam identidade e TLS. |
+| SEC-21 separação | ✅ | Domínio, aplicação e infraestrutura separados; acesso SQL fica no repositório PostgreSQL. |
+| SEC-22 integração | ❌ | 130 testes passaram em PostgreSQL/MiniStack descartáveis, mas falta cenário entre contas até haver autenticação; ver SEC-13. |
 | SEC-23 CORS | ✅ | CORS com credenciais não é habilitado. |
 | SEC-24 sessão/CSRF | N/A | Não há cookies ou sessão. |
 | SEC-25 JWT | N/A | Não há JWT. |
@@ -73,10 +81,10 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-29 SSRF/redirect | N/A | API não busca URL indicada pelo usuário nem redireciona. |
 | SEC-30 path traversal | N/A | API não recebe caminhos de arquivo. |
 | SEC-31 logs sensíveis | ✅ | Logs estruturados usam IDs e estado, sem valor, saldo ou corpo. |
-| SEC-32 abuso de custo | ❌ | Sem rate limit; ver achado. |
+| SEC-32 abuso de custo | ❌ | Sem rate limit; `/metrics` consulta tabelas inteiras por requisição; ver achado. |
 | SEC-33 recuperação de senha | N/A | Não há senha. |
 | SEC-34 containers | ✅ | `USER bun`, sem segredo na imagem, portas do Compose em loopback e `JSON.parse` sem execução dinâmica. |
 
 ## Escopo e testes
 
-A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. A suíte comprova concorrência, idempotência, redelivery, rejeição de entradas e reconciliação; não houve pentest de infraestrutura externa, teste de carga ou auditoria de um proxy de produção. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.
+A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. `docker compose exec -T app bun test` terminou com **130 pass, 0 fail** e `bun run typecheck` passou. A suíte comprova concorrência, idempotência, redelivery, limite de entrada e reconciliação; não houve pentest de infraestrutura externa, teste de carga, verificação de proxy de produção ou auditoria online de CVEs. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.

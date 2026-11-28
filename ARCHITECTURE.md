@@ -15,7 +15,7 @@ flowchart LR
   C --> D[wager-transactions-dlq.fifo]
 ```
 
-`Money`, `Wallet`, `WagerTransaction`, `WalletLedgerEntry` e os quatro eventos vivem em `src/domain`, sem dependências de NestJS ou AWS. Os casos de uso usam o `EntityManager.transactional()` do MikroORM e SQL explícito para locks, inserts, consultas e claims. As migrations definem o contrato persistente. Ainda não há mapeamentos de entidade MikroORM para as tabelas: o ORM fornece a conexão e a fronteira transacional.
+`Money`, `Wallet`, `WagerTransaction`, `WalletLedgerEntry` e os quatro eventos vivem em `src/domain`, sem dependências de NestJS ou AWS. Os casos de uso delimitam transações com `EntityManager.transactional()`; a porta `FinancialRepository` separa decisões de negócio de acesso a dados. O adaptador PostgreSQL mapeia wallet, transação, ledger, inbox e outbox no MikroORM. `ExactCentsType` converte colunas `bigint` em strings inteiras antes de criar `Money`, sem passar por `number`. Locks, inserts sujeitos a triggers e claims da outbox usam SQL parametrizado dentro do repositório. As migrations definem o contrato persistente.
 
 ## Invariantes financeiros
 
@@ -42,9 +42,9 @@ Referência inexistente ou ainda pendente deixa a transação em `PENDING_REFERE
 
 ## SQS, inbox e outbox
 
-O consumidor usa long polling em `wager-transactions.fifo`. Envelope inválido, wallet inexistente e conflito de identidade/idempotência são enviados diretamente à DLQ. A origem só recebe ack após a DLQ aceitar a cópia. Falhas transitórias deixam a origem sem ack e ajustam a visibilidade com backoff. A fila tem redrive nativo após cinco recebimentos. Um heartbeat renova a visibilidade durante processamento demorado. Em `SIGTERM`, o poller deixa de buscar mensagens e aguarda a operação em andamento.
+O consumidor usa long polling em `wager-transactions.fifo`. Envelope inválido, wallet inexistente e conflito de identidade/idempotência são enviados diretamente à DLQ. A origem só recebe ack após a DLQ aceitar a cópia. Falhas transitórias deixam a origem sem ack e ajustam a visibilidade com backoff. A fila tem redrive nativo após cinco recebimentos. Um heartbeat renova a visibilidade durante processamento demorado. Em `SIGTERM`, o poller interrompe a busca ativa, aguarda até 10 segundos pela operação em andamento e devolve a visibilidade da mensagem sem confirmação ao SQS. `SQS_SHUTDOWN_GRACE_MS` ajusta esse prazo até 20 segundos.
 
-A inbox guarda `(consumer_name, message_id)` e um hash que inclui a chave de idempotência e o payload financeiro, sem `occurredAt`. Inbox, transação financeira, ledger e outbox participam do mesmo commit. Uma redelivery após o commit e antes do ack encontra o registro e não duplica o movimento.
+A inbox guarda `(consumer_name, message_id)` e SHA-256 do envelope canônico `{ messageId, type, data }`, com `idempotencyKey` em `data` e sem `occurredAt`. Registros gravados antes dessa correção continuam reconhecidos pelo hash anterior durante redelivery. Inbox, transação financeira, ledger e outbox participam do mesmo commit. Uma redelivery após o commit e antes do ack encontra o registro e não duplica o movimento.
 
 O publicador reserva até 25 linhas da outbox com `FOR UPDATE SKIP LOCKED`, confirma a reserva e só então chama SQS. A coluna `position` define a ordem de inserção; apenas o primeiro evento ainda não publicado de cada wallet pode ser reservado. A reserva dura 60 segundos; outra instância assume uma reserva expirada. O payload publicado contém o `eventId` persistido, que também é `MessageDeduplicationId`; a wallet é `MessageGroupId`. Falhas de envio liberam o claim e agendam backoff. A entrega é pelo menos uma vez: consumidores de `wager-events.fifo` precisam deduplicar por `eventId`.
 
@@ -52,11 +52,11 @@ O publicador reserva até 25 linhas da outbox com `FOR UPDATE SKIP LOCKED`, conf
 
 | Rota | Uso | Respostas principais |
 |---|---|---|
-| `POST /wallets` | Abrir wallet | `201`, `400`, `409`, `413`, `503` |
+| `POST /wallets` | Abrir wallet | `201`, `400`, `409`, `503` |
 | `GET /wallets/:id` | Saldo e versão | `200`, `400`, `404`, `503` |
 | `GET /wallets/:id/ledger` | Ledger com cursor estável | `200`, `400`, `404`, `503` |
 | `POST /wallets/:id/reconciliation` | Comparar saldo e soma do ledger | `200`, `400`, `404`, `503` |
-| `POST /wagering/transactions` | Processar operação com `Idempotency-Key` | `201`, `200` replay, `202` pendente, `400`, `404`, `409`, `413`, `422`, `503` |
+| `POST /wagering/transactions` | Processar operação com `Idempotency-Key` | `201`, `200` replay, `202` pendente, `400`, `404`, `409`, `422`, `503` |
 | `GET /wagering/transactions/:id` | Consultar resultado persistido | `200`, `400`, `404`, `503` |
 | `GET /providers/:providerId/wagering/transactions/:externalId` | Consultar pelo ID externo | `200`, `400`, `404`, `503` |
 | `GET /health/live`, `GET /health/ready` | Vida do processo e dependências | `200`; readiness pode retornar `503` |
@@ -68,7 +68,7 @@ Respostas de erro HTTP conhecidas incluem `code`, `message` e `correlationId`. R
 
 ## Operação e verificação
 
-Os comandos de setup, teste e diagnóstico estão no [README](README.md). `GET /health/live` não consulta dependências. `GET /health/ready` faz `SELECT 1` e consulta os atributos das três filas SQS configuradas. `GET /metrics` consulta estados financeiros e lag da outbox no banco, além de expor contadores locais de duplicatas, retry SQS, DLQ, conflitos de lock e histograma de latência. Agregue os contadores locais de todas as instâncias no coletor. Logs JSON carregam IDs, estado e nomes de erro; não carregam valor, saldo ou payload de mensagem.
+Os comandos de setup, teste e diagnóstico estão no [README](README.md). `GET /health/live` não consulta dependências. `GET /health/ready` faz `SELECT 1` e consulta os atributos das três filas SQS configuradas. `GET /metrics` expõe gauges do estado atual, contadores históricos de transição por status derivados da outbox persistida e lag de publicação, além de contadores locais de duplicatas, retry SQS, DLQ, conflitos de lock e histograma de latência. Os contadores históricos pressupõem a retenção da outbox; uma futura política de arquivamento precisa preservar esses totais. Agregue os contadores locais de todas as instâncias no coletor. Logs JSON carregam IDs, estado e nomes de erro; não carregam valor, saldo ou payload de mensagem.
 
 A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e reversão de migrations, 50 replays paralelos, saldo disputado por três processos Bun reais, morte de worker após commit e antes do ack com redelivery, cinco falhas transitórias até o redrive nativo, dois publishers, ordem por wallet, takeover de claim vencido, e publicação após reinício de uma instância. As verificações financeiras são feitas no PostgreSQL real, com MiniStack para as filas.
 
@@ -76,6 +76,5 @@ A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e 
 
 - **Identidade:** não existe IdP ativo nesta demonstração. Rotas de wallet, transações e métricas estão abertas; não exponha a aplicação à internet ou a dados reais. Uma integração OIDC precisa validar assinatura, issuer, audience e expiração e vincular o claim do provider ao `providerId` do corpo antes de aceitar comandos ou consultas.
 - **Falha no commit após perda de conexão:** o cliente pode não saber se a transação foi confirmada. Deve consultar o ID externo ou reenviar a mesma chave e payload; a idempotência devolve o resultado persistido quando o commit ocorreu.
-- **Contrato HTTP:** o bootstrap limita o corpo JSON bruto a 64 KiB; a operação de aposta também valida o objeto serializado. O parser retorna `413` para um corpo acima desse limite, enquanto a spec previa `400 INVALID_PAYLOAD`. A decisão está registrada no relatório de desvios.
-- **Schema/ORM:** as tabelas usam SQL explícito via MikroORM; mapeamentos de entidades ainda não foram introduzidos. Isso mantém as garantias de banco, mas diverge da organização de infraestrutura descrita na spec.
+- **Contrato HTTP:** o bootstrap limita o corpo JSON bruto a 64 KiB e responde `400 INVALID_PAYLOAD` com `correlationId` quando o limite é excedido. A operação de aposta também valida o objeto serializado.
 - **Migração da ordem da outbox:** eventos anteriores à coluna `position` são numerados por `occurred_at` e ID. Se dois eventos antigos tiverem exatamente o mesmo horário, essa ordem histórica pode diferir da ordem original de inserção. Eventos novos recebem sequência na inserção.
