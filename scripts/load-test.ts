@@ -291,7 +291,7 @@ async function main(): Promise<void> {
       && walletRows.rows.every((row) => {
         const count = expectedOperations.get(row.id);
         return count !== undefined && row.balance === row.ledger
-          && row.balance === String(1_000_000 - count * 100)
+          && row.balance === (1_000_000n - BigInt(count) * 100n).toString()
           && row.entries === count + 1;
       });
     const replayRows = await db.query<{ transactions: number; ledger_entries: number }>(`

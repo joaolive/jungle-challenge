@@ -256,6 +256,56 @@ describe('wager HTTP API', () => {
     }
   });
 
+  test('50 parallel BET requests create exactly one debit', async () => {
+    const owner = randomUUID();
+    const opened = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: owner, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    expect(opened.status).toBe(201);
+    const replayWalletId = (await opened.json() as { id: string }).id;
+    const externalId = `parallel-bet-${randomUUID()}`;
+    const key = `key-${externalId}`;
+    const payload = {
+      ...wager(externalId, '10.00'), playerId: owner, walletId: replayWalletId,
+    };
+    const responses = await Promise.all(Array.from({ length: 50 }, () => submit(payload, key)));
+    const bodies = await Promise.all(responses.map(async (response) => response.json() as Promise<{
+      transactionId?: string; status?: string; balance?: { amount: string };
+      idempotentReplay?: boolean; code?: string;
+    }>));
+    expect(responses.flatMap((response, index) =>
+      response.status === 200 || response.status === 201 ? []
+        : [{ status: response.status, body: bodies[index] }])).toEqual([]);
+    expect(responses.filter((response) => response.status === 201)).toHaveLength(1);
+    expect(responses.filter((response) => response.status === 200)).toHaveLength(49);
+    expect(new Set(bodies.map((body) => body.transactionId)).size).toBe(1);
+    expect(bodies.every((body) => body.status === 'PROCESSED'
+      && body.balance?.amount === '90.00')).toBe(true);
+
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    try {
+      const result = await db.query<{ transactions: string; debits: string; balance: string }>(`
+        select (select count(*)::text from wager_transactions where idempotency_key = $1)
+          as transactions,
+          (select count(*)::text from wallet_ledger_entries
+            where wallet_id = $2 and direction = 'DEBIT') as debits,
+          balance_cents::text as balance from wallets where id = $2`,
+      [key, replayWalletId]);
+      expect(result.rows[0]).toEqual({ transactions: '1', debits: '1', balance: '9000' });
+    } finally {
+      await db.end();
+    }
+    const reconciled = await fetch(`${apiUrl}/wallets/${replayWalletId}/reconciliation`, {
+      method: 'POST',
+    });
+    expect(reconciled.status).toBe(200);
+    expect(await reconciled.json()).toMatchObject({ consistent: true, entryCount: 2 });
+  });
+
   test('replays when the external lookup sees a commit after the key lookup', async () => {
     const externalId = `replay-race-${randomUUID()}`;
     const key = `key-${externalId}`;
