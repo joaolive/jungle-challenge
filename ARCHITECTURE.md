@@ -26,13 +26,13 @@ flowchart LR
 - A idempotência usa chave única e SHA-256 do payload financeiro canônico. Replay devolve o estado e o saldo guardados na transação original. Reutilizar a chave com outro payload ou o ID externo com outra chave gera conflito.
 - `REFUND` e `ROLLBACK` exigem referência processada da mesma operação, provider, player, wallet, moeda e rodada. O valor da reversão é o valor referenciado. Um índice parcial impede duas reversões diretas processadas da mesma referência.
 
-As migrations acrescentam checks de formato/estado, índices únicos, triggers de imutabilidade e triggers diferidas que verificam wallet, ledger e transação ao fim do commit. A migration 008 também valida cada novo lançamento contra tipo, status, moeda, direção, valor e saldo da transação, e recusa um histórico que já viole esse contrato. O endpoint de reconciliação oferece uma verificação independente do total do histórico.
+As migrations acrescentam checks de formato/estado, índices únicos, triggers de imutabilidade e triggers diferidas que verificam wallet, ledger e transação ao fim do commit. A migration 008 também valida cada novo lançamento contra tipo, status, moeda, direção, valor e saldo da transação, e recusa um histórico que já viole esse contrato. A migration 009 impede excluir transações persistidas; a 010 impede `TRUNCATE` do ledger. O endpoint de reconciliação oferece uma verificação independente do total do histórico.
 
 ## Fluxo de escrita
 
 1. A entrada HTTP ou SQS é validada antes de chamar `ProcessWager`. A entrada SQS acrescenta `(consumerName, messageId)`.
 2. O caso de uso abre uma transação SQL. Para SQS, insere ou consulta a inbox antes de obter o lock financeiro. Um `messageId` repetido com hash diferente falha sem novo efeito.
-3. Faz `SELECT ... FOR UPDATE` na linha da wallet. Após o lock, consulta novamente a chave de idempotência e o ID externo; assim duas instâncias não decidem com saldo desatualizado.
+3. Faz `SELECT ... FOR UPDATE` na linha da wallet. Após o lock, consulta novamente a chave de idempotência e o ID externo; assim duas instâncias não decidem com saldo desatualizado. Se o registro confirmar entre essas duas consultas, a leitura por ID externo ainda reconhece chave e hash iguais como replay.
 4. Resolve a referência, aplica a regra de domínio e grava a transação. Se houver movimento, atualiza wallet e insere ledger. Registra o evento de status e, quando há movimento, `WalletBalanceChanged` na outbox dentro da mesma transação.
 5. O commit torna o resultado visível. O consumidor SQS apaga a mensagem de entrada somente depois desse ponto.
 
@@ -68,7 +68,7 @@ Respostas de erro HTTP conhecidas incluem `code`, `message` e `correlationId`. R
 
 ## Operação e verificação
 
-Os comandos de setup, teste e diagnóstico estão no [README](README.md). `GET /health/live` não consulta dependências. `GET /health/ready` faz `SELECT 1` e consulta os atributos das três filas SQS configuradas. `GET /metrics` expõe gauges do estado atual, contadores históricos de transição por status derivados da outbox persistida e lag de publicação, além de contadores locais de duplicatas, retry SQS, DLQ, conflitos de lock e histograma de latência. Os contadores históricos pressupõem a retenção da outbox; uma futura política de arquivamento precisa preservar esses totais. Agregue os contadores locais de todas as instâncias no coletor. Logs JSON carregam IDs, estado e nomes de erro; não carregam valor, saldo ou payload de mensagem.
+Os comandos de setup, teste e diagnóstico estão no [README](README.md). `GET /health/live` não consulta dependências. `GET /health/ready` faz `SELECT 1` com prazo de dois segundos e consulta os atributos das três filas SQS configuradas. Os scripts de criação e checagem usam esses mesmos nomes. O cursor do ledger preserva os microssegundos de `created_at` para não saltar lançamentos. `GET /metrics` expõe gauges do estado atual, contadores históricos de transição por status derivados da outbox persistida e lag de publicação, além de contadores locais de duplicatas, retry SQS, DLQ, conflitos de lock e histograma de latência. Os contadores históricos pressupõem a retenção da outbox; uma futura política de arquivamento precisa preservar esses totais. Agregue os contadores locais de todas as instâncias no coletor. Logs JSON carregam IDs, estado e nomes de erro; não carregam valor, saldo ou payload de mensagem.
 
 A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e reversão de migrations, 50 replays paralelos, saldo disputado por três processos Bun reais, morte de worker após commit e antes do ack com redelivery, cinco falhas transitórias até o redrive nativo, dois publishers, ordem por wallet, takeover de claim vencido, e publicação após reinício de uma instância. As verificações financeiras são feitas no PostgreSQL real, com MiniStack para as filas.
 

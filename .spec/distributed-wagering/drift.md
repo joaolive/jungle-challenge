@@ -33,4 +33,15 @@ Base: `.spec/distributed-wagering/spec.md` (`STATUS: APPROVED`), `.spec/invarian
 | §1.2/§2.3: `OPENING` nasce com a wallet | SQL direto confirmava wallet zero e depois registrava `OPENING` e ledger na versão 2. | O novo trigger exige versão 1 no ledger de `OPENING`; regressão PostgreSQL separa os dois commits e exige rejeição do segundo. Ver REV-05. |
 | §1.5: TTL só expira referência ausente ou ainda pendente | Uma referência processada dentro do prazo podia ser rejeitada se o worker acordasse depois. | `settleWager` considera `processedAt` da referência. Testes de domínio e HTTP cobrem referência processada antes e depois do prazo. Ver REV-06. |
 
+## Desvios corrigidos na revisão geral
+
+| Spec/invariante | Desvio encontrado | Correção e prova |
+|---|---|---|
+| §1.4/§2.3: resultado e chave persistem | `DELETE` de `LOSS` ou rejeição removia transação sem ledger e liberava a chave de idempotência. | `Migration202611280009` bloqueia a exclusão de qualquer transação financeira; integração PostgreSQL verifica os dois estados. |
+| §1.4: replay concorrente é estável | Um commit entre a leitura por chave e a leitura por ID externo produzia conflito para um replay idêntico. | `ProcessWager` compara chave e hash também no registro externo; regressão HTTP reproduz a janela. |
+| §1.3/§2.3: ledger append-only | `TRUNCATE` ignorava trigger de `UPDATE/DELETE` por linha e apagava o ledger. | `Migration202611280010` bloqueia `TRUNCATE`; teste PostgreSQL real cobre a operação. |
+| §1.2/§2.6: cursor não salta lançamentos | `Date` eliminava microssegundos do timestamp usado na paginação. | O adaptador preserva o timestamp UTC com seis casas; integração prova paginação correta para dois lançamentos no mesmo milissegundo. |
+| §2.6: readiness com timeout curto | O probe PostgreSQL podia permanecer pendente indefinidamente. | `/health/ready` limita a espera a dois segundos e responde `503`; teste injeta probe pendurado. |
+| §2.5: filas configuradas | Scripts de setup e checagem usavam nomes fixos diferentes da configuração dos workers. | Scripts e Compose propagam as mesmas variáveis; teste MiniStack valida filas customizadas e redrive. |
+
 Os contadores históricos dependem da retenção da outbox; uma política futura de arquivamento precisará preservar os totais. A ausência de identidade foi aceita para a demonstração local e impede uso público ou com dados reais, conforme `SECURITY_REVIEW.md`.

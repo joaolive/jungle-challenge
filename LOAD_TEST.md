@@ -28,16 +28,16 @@ docker compose exec -T app env LOAD_REQUESTS=500 LOAD_CONCURRENCY=32 \
 
 ## Resultado de referência — 28/11/2026
 
-Ambiente local: Docker 29.10.0, host com 24 CPUs e 32 GB de RAM; Bun 1.4.5 no container, PostgreSQL 17 Alpine e MiniStack FIFO. Cliente e três processos da API rodaram no mesmo container; banco e fila rodaram em containers separados. A tabela registra uma execução completa com os parâmetros padrão depois das correções REV-04/05/06, SEC-06/10 e da migration 008. Esses números descrevem esta máquina e este perfil de rajada; não são uma capacidade garantida de produção.
+Ambiente local: Docker 29.10.0, host com 24 CPUs e 32 GB de RAM; Bun 1.4.5 no container, PostgreSQL 17 Alpine e MiniStack FIFO. Cliente e três processos da API rodaram no mesmo container; banco e fila rodaram em containers separados. A tabela registra uma execução completa com os parâmetros padrão depois das correções da revisão geral e das migrations 009/010. Esses números descrevem esta máquina e este perfil de rajada; não são uma capacidade garantida de produção.
 
 | Fase | RPS | p50 | p95 | p99 | Máxima | Erros |
 |---|---:|---:|---:|---:|---:|---:|
-| Wallet disputada | 217,76 | 56,44 ms | 257,66 ms | 271,35 ms | 274,61 ms | 0/300 |
-| Wallets distribuídas | 1.572,03 | 12,61 ms | 31,71 ms | 36,29 ms | 36,99 ms | 0/300 |
-| Replay idempotente | 688,45 | 7,39 ms | 67,15 ms | 72,42 ms | 72,42 ms | 0/50 |
+| Wallet disputada | 226,87 | 75,95 ms | 265,43 ms | 464,74 ms | 494,35 ms | 0/300 |
+| Wallets distribuídas | 1.553,37 | 14,75 ms | 26,07 ms | 29,57 ms | 32,73 ms | 0/300 |
+| Replay idempotente | 977,30 | 14,85 ms | 47,73 ms | 51,02 ms | 51,02 ms | 0/50 |
 
 - Respostas: 300 `201` na wallet disputada, 300 `201` nas distribuídas e um `201` mais 49 `200` nos replays. O replay produziu **uma** transação e **um** lançamento de aposta.
 - Os **27 saldos** do banco descartável conferiram com a soma dos respectivos lançamentos. A métrica somada de conflitos de lock foi **0**; isso não mede o tempo esperando pelo lock da wallet.
-- Outbox: **409 eventos pendentes** ao fim da primeira fase (lag do mais antigo: 0,83 s), **907** ao fim da carga (1,07 s) e **0** após a drenagem. Foram publicados os **1.276 eventos esperados**; o tempo entre `occurred_at` e `published_at` teve p95 de **2,04 s**, p99 de **2,15 s** e máximo de **2,17 s**.
+- Outbox: **411 eventos pendentes** ao fim da primeira fase (lag do mais antigo: 0,81 s), **906** ao fim da carga (1,03 s) e **0** após a drenagem. Foram publicados os **1.276 eventos esperados**; o tempo entre `occurred_at` e `published_at` teve p95 de **2,09 s**, p99 de **2,17 s** e máximo de **2,19 s**.
 
 O teste não mede carga SQS de entrada, tráfego de rede externo, comportamento sustentado por horas nem limites de um ambiente de produção. Os percentis e RPS da tabela são de uma execução local; repita as medições em hardware e configuração próximos do destino antes de definir metas operacionais.

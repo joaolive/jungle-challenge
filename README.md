@@ -24,7 +24,7 @@ docker compose exec app bun test
 
 O [teste de carga local](LOAD_TEST.md) roda com `docker compose exec -T app bun run test:load`. Ele usa banco e fila descartáveis, três processos e publica resultados de throughput, latência, erros, conflitos, lag da outbox e reconciliação.
 
-O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS. Os testes de integração criam e removem bancos ou schemas descartáveis no PostgreSQL local. A inicialização das filas é idempotente. As portas do Compose ficam vinculadas a `127.0.0.1`, para uso somente na máquina de desenvolvimento.
+O serviço `migrate` aplica migrations reversíveis antes de iniciar a aplicação. `check:dependencies` verifica `SELECT 1` no PostgreSQL e a existência das três filas SQS configuradas. Os testes de integração criam e removem bancos ou schemas descartáveis no PostgreSQL local. A inicialização das filas é idempotente e aceita `SQS_INPUT_QUEUE_NAME`, `SQS_DLQ_QUEUE_NAME` e `EVENTS_QUEUE_NAME`; defina essas variáveis antes de `docker compose up` para passá-las ao inicializador e à aplicação. As portas do Compose ficam vinculadas a `127.0.0.1`, para uso somente na máquina de desenvolvimento.
 
 Para experimentar a API, crie uma wallet e use o `id` retornado na aposta:
 
@@ -44,7 +44,7 @@ O publicador da outbox roda ao iniciar a aplicação e consulta eventos pendente
 
 O consumidor SQS também inicia com a aplicação. `SQS_CONSUMER_ENABLED=0` desliga somente esse worker, `SQS_CONSUMER_POLL_MS` ajusta o intervalo, e `SQS_INPUT_QUEUE_NAME`/`SQS_DLQ_QUEUE_NAME` selecionam as filas. Erros transitórios deixam a mensagem sem ack e ajustam a visibilidade com backoff; `SQS_RETRY_BASE_SECONDS` controla a base, com padrão de 2 segundos. A política de redrive da fila limita as tentativas a cinco. Durante o processamento, um heartbeat renova a visibilidade a cada 20 segundos (`SQS_VISIBILITY_HEARTBEAT_MS`). Ao receber `SIGTERM`, o processo aguarda até 10 segundos e devolve a visibilidade de mensagens não confirmadas; `SQS_SHUTDOWN_GRACE_MS` ajusta esse prazo.
 
-`GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL e os atributos das três filas configuradas no MiniStack; responde `503` quando uma dependência não está disponível. Erros de conexão PostgreSQL nas rotas financeiras também retornam `503`; deadlock e serialização repetem a transação até duas vezes com jitter.
+`GET /health/live` informa se o processo responde. `GET /health/ready` verifica PostgreSQL com prazo de dois segundos e os atributos das três filas configuradas no MiniStack; responde `503` quando uma dependência não está disponível. Erros de conexão PostgreSQL nas rotas financeiras também retornam `503`; deadlock e serialização repetem a transação até duas vezes com jitter.
 
 `GET /metrics` expõe gauges persistidos do estado atual, contadores históricos de transição por status, retries de outbox e referências pendentes, lag da outbox e contadores locais de duplicatas HTTP/SQS, tentativas SQS, DLQ e conflitos de lock. A latência de processamento é exposta como histograma. As métricas usam apenas rótulos fixos; em várias instâncias, agregue os contadores locais no coletor.
 

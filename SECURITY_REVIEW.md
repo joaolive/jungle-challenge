@@ -80,14 +80,14 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-12 autenticação | ❌ | Guard permissivo; ver achado. |
 | SEC-13 IDOR | ❌ | Consultas por ID sem principal; ver achado. |
 | SEC-14 RLS/BaaS | N/A | PostgreSQL é acessado apenas pelo servidor; não há cliente BaaS. |
-| SEC-15 atomicidade | ✅ | Lock da wallet, constraints/triggers e testes com 50 replays e três processos. |
+| SEC-15 atomicidade | ✅ | Lock da wallet, constraints/triggers, proteção de retenção do ledger/transações e testes com 50 replays e três processos. |
 | SEC-16 integrações | ✅ | Inbox única e hash protegem redelivery SQS; fila é canal interno confiável definido pelo desafio. |
 | SEC-17 confiança no cliente | ❌ | Valores e identidades são validados estruturalmente, mas a origem de crédito não é autenticada; ver SEC-12. |
 | SEC-18 afiliados | N/A | Não há afiliados. |
 | SEC-19 casos limite | ✅ | Testes cobrem zero, negativos, overflow, saldo insuficiente e referências inválidas. |
 | SEC-20 segurança por padrão | ❌ | Usuário PostgreSQL do runtime é superusuário; também faltam identidade e TLS. |
 | SEC-21 separação | ✅ | Domínio, aplicação e infraestrutura separados; acesso SQL fica no repositório PostgreSQL. |
-| SEC-22 integração | ❌ | 137 testes passaram em PostgreSQL/MiniStack descartáveis, mas falta cenário entre contas até haver autenticação; ver SEC-13. |
+| SEC-22 integração | ❌ | 143 testes passaram em PostgreSQL/MiniStack descartáveis, mas falta cenário entre contas até haver autenticação; ver SEC-13. |
 | SEC-23 CORS | ✅ | CORS com credenciais não é habilitado. |
 | SEC-24 sessão/CSRF | N/A | Não há cookies ou sessão. |
 | SEC-25 JWT | N/A | Não há JWT. |
@@ -103,4 +103,4 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 
 ## Escopo e testes
 
-A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. `docker compose exec -T app bun test` terminou com **137 pass, 0 fail** em quatro execuções consecutivas, `bun run typecheck` passou e `bun audit` não encontrou advisory nos 142 pacotes auditados. O [teste de carga](LOAD_TEST.md) executou três processos e verificou 650 requisições medidas sem erro, além da reconciliação e da drenagem da outbox. A suíte comprova concorrência, idempotência, redelivery, limite de entrada e reconciliação; não houve pentest de infraestrutura externa, teste de carga sustentada ou verificação de proxy de produção. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.
+A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. `docker compose exec -T app bun test` terminou com **143 pass, 0 fail** em três execuções consecutivas, `bun run typecheck` passou e `bun audit` não encontrou advisory nos 142 pacotes auditados. A revisão geral confirmou as fragilidades de retenção financeira REV-07/09, corrigidas pelos bloqueios de `DELETE` de transações e `TRUNCATE` do ledger; não identificou outros achados novos além dos riscos de produção já documentados acima. O [teste de carga](LOAD_TEST.md) executou três processos e verificou 650 requisições medidas sem erro, além da reconciliação e da drenagem da outbox. A suíte comprova concorrência, idempotência, redelivery, limite de entrada e reconciliação; não houve pentest de infraestrutura externa, teste de carga sustentada ou verificação de proxy de produção. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.

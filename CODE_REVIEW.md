@@ -35,4 +35,15 @@ Na primeira rodada, `bun run typecheck` e 130 testes passaram no container com P
 - **Problema original:** uma demora do worker mudava o resultado de uma referência válida. O teste existente cobria apenas a chegada tardia da referência, que deve continuar rejeitada.
 - **Correção e prova:** `settleWager` usa `processedAt` para distinguir referência processada antes do prazo de referência tardia. Testes de domínio e HTTP cobrem o worker atrasado e preservam a rejeição quando a referência chegou após o prazo.
 
-Após as correções, `bun run typecheck` e **137 testes** passaram no container com PostgreSQL e MiniStack. A suíte completa passou em quatro execuções consecutivas; o teste de 50 replays registra status e corpo de qualquer resposta inesperada para facilitar o diagnóstico caso a falha intermitente anterior reapareça. A carga documentada passou com **650 requisições medidas sem erro**. Não foram identificados outros bugs confirmados nesta revisão. A auditoria de segurança está em [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+## Revisão geral e correções finais — 28/11/2026
+
+| ID | Achado confirmado | Correção e prova |
+|---|---|---|
+| REV-07 · Alta | `DELETE` de `LOSS` ou `REJECTED` sem ledger removia a chave de idempotência e o resultado persistido. | `Migration202611280009` bloqueia `DELETE` de transações; teste SQL real verificou os dois estados e a permanência das chaves. |
+| REV-08 · Média | Em `READ COMMITTED`, a consulta por chave podia ocorrer antes do commit e a consulta por ID externo depois, retornando `409` para um replay válido. A falha apareceu no teste de 50 requisições paralelas. | `ProcessWager` reconhece chave e hash iguais no registro encontrado pelo ID externo. Integração reproduz deterministicamente a janela e espera o mesmo resultado com `idempotentReplay: true`. |
+| REV-09 · Alta | `TRUNCATE` do ledger ignorava o trigger por linha e apagava o histórico auditável. | `Migration202611280010` instala trigger `BEFORE TRUNCATE`; teste PostgreSQL falhou antes e passou depois. |
+| REV-10 · Média | `Date` reduzia `created_at` a milissegundos no cursor e podia saltar lançamentos gravados com microssegundos no mesmo milissegundo. | A consulta devolve timestamp UTC com seis casas decimais; integração pagina dois lançamentos SQL com microssegundos distintos. |
+| REV-11 · Média | Uma consulta PostgreSQL pendurada deixava `/health/ready` sem resposta. | Readiness responde `503` após dois segundos; teste injeta probe que nunca conclui. |
+| REV-12 · Baixa | Scripts de criação e checagem de filas ignoravam nomes configurados usados pelos workers. | Ambos leem as mesmas variáveis de ambiente; Compose as passa ao inicializador e à aplicação. Integração com MiniStack cria filas exclusivas, confere redrive e verifica falha para nome inexistente. |
+
+Após essas correções, `bun run typecheck` e **143 testes** passaram no container com PostgreSQL e MiniStack. A suíte completa passou em três execuções consecutivas; o teste de carga passou com **650 requisições medidas sem erro**, 27 wallets reconciliadas e 1.276 eventos publicados. A auditoria de segurança está em [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
