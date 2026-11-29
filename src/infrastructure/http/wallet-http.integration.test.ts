@@ -304,6 +304,56 @@ describe('wallet HTTP API', () => {
     expect(foreign.status).toBe(400);
   });
 
+  test('pages ledger entries with distinct microseconds in the same millisecond', async () => {
+    const owner = randomUUID();
+    const opened = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        playerId: owner, initialBalance: { amount: '100.00', currency: 'BRL' },
+      }),
+    });
+    const wallet = await opened.json() as { id: string };
+    expect(opened.status).toBe(201);
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    const ledgerIds = [randomUUID(), randomUUID()];
+    try {
+      for (const [index, stamp] of [
+        '2030-01-01T00:00:00.123456Z', '2030-01-01T00:00:00.123789Z',
+      ].entries()) {
+        const version = index + 2;
+        const balance = 10000 + version * 100 - 100;
+        const transactionId = randomUUID();
+        await db.query('BEGIN');
+        await db.query('UPDATE wallets SET balance_cents = $1, version = $2 WHERE id = $3',
+          [balance, version, wallet.id]);
+        await db.query(`INSERT INTO wager_transactions
+          (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+           player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+           status, result_balance_cents, processed_at)
+          VALUES ($1, 'provider-1', $2, $3, $4, $5, $6, 'round-1', 'game-1',
+            'WIN', 100, 'BRL', 'PROCESSED', $7, now())`,
+        [transactionId, randomUUID(), randomUUID(), 'a'.repeat(64),
+          owner, wallet.id, balance]);
+        await db.query(`INSERT INTO wallet_ledger_entries
+          (id, wallet_id, transaction_id, wallet_version, currency, direction,
+           amount_cents, balance_before_cents, balance_after_cents, created_at)
+          VALUES ($1, $2, $3, $4, 'BRL', 'CREDIT', 100, $5, $6, $7)`,
+        [ledgerIds[index], wallet.id, transactionId, version,
+          balance - 100, balance, stamp]);
+        await db.query('COMMIT');
+      }
+    } finally {
+      await db.end();
+    }
+    const first = await fetch(`${apiUrl}/wallets/${wallet.id}/ledger?limit=1`);
+    const page1 = await first.json() as { items: Array<{ id: string }>; nextCursor: string };
+    expect(page1.items[0]?.id).toBe(ledgerIds[1]);
+    const second = await fetch(`${apiUrl}/wallets/${wallet.id}/ledger?limit=1&cursor=${page1.nextCursor}`);
+    const page2 = await second.json() as { items: Array<{ id: string }>; nextCursor: string };
+    expect(page2.items[0]?.id).toBe(ledgerIds[0]);
+  });
+
   test('reports a ledger mismatch without changing data', async () => {
     const db = new Client({ connectionString: testUrl.toString() });
     await db.connect();

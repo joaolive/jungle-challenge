@@ -29,7 +29,7 @@ interface WagerRow {
 interface LedgerRow {
   id: string; wallet_id: string; transaction_id: string; wallet_version: number;
   currency: string; direction: 'CREDIT' | 'DEBIT'; amount_cents: string;
-  balance_before_cents: string; balance_after_cents: string; created_at: Date | string;
+  balance_before_cents: string; balance_after_cents: string; created_at_exact: string;
 }
 
 const cents = (money: Money): string => money.toJSON().amount.replace('.', '');
@@ -153,7 +153,9 @@ export class PostgresFinancialRepository extends FinancialRepository {
 
   async ledgerPage(em: EntityManager, walletId: string, limit: number,
     cursor: LedgerCursorPosition | null): Promise<WalletLedgerEntry[]> {
-    const rows = await this.query<LedgerRow>(em, `select * from wallet_ledger_entries
+    const rows = await this.query<LedgerRow>(em, `select *,
+      to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+        as created_at_exact from wallet_ledger_entries
       where wallet_id = ?
       ${cursor === null ? '' : 'and (created_at, id) < (?, ?::uuid)'}
       order by created_at desc, id desc limit ?`, cursor === null
@@ -164,7 +166,7 @@ export class PostgresFinancialRepository extends FinancialRepository {
       amount: Money.fromCents(row.amount_cents, row.currency),
       balanceBefore: Money.fromCents(row.balance_before_cents, row.currency),
       balanceAfter: Money.fromCents(row.balance_after_cents, row.currency),
-      createdAt: iso(row.created_at)!,
+      createdAt: row.created_at_exact,
     }));
   }
 
