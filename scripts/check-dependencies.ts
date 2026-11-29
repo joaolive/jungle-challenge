@@ -24,11 +24,13 @@ async function main(): Promise<void> {
   try {
     await database.connect();
     await database.query('SELECT 1');
-    for (const QueueName of [
-      'wager-transactions.fifo',
-      'wager-transactions-dlq.fifo',
-      'wager-events.fifo',
-    ]) {
+    const inputName = process.env.SQS_INPUT_QUEUE_NAME ?? 'wager-transactions.fifo';
+    const queueNames = [
+      inputName,
+      process.env.SQS_DLQ_QUEUE_NAME ?? 'wager-transactions-dlq.fifo',
+      process.env.EVENTS_QUEUE_NAME ?? 'wager-events.fifo',
+    ];
+    for (const QueueName of queueNames) {
       const queue = await sqs.send(new GetQueueUrlCommand({ QueueName }));
       if (!queue.QueueUrl) {
         throw new Error(`SQS did not return URL for ${QueueName}`);
@@ -43,7 +45,7 @@ async function main(): Promise<void> {
         throw new Error(`${QueueName} is not FIFO`);
       }
       if (
-        QueueName === 'wager-transactions.fifo' &&
+        QueueName === inputName &&
         !response.Attributes.RedrivePolicy
       ) {
         throw new Error('Wager queue has no DLQ redrive policy');

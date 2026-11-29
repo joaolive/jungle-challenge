@@ -26,7 +26,10 @@ async function createQueue(
 
 async function main(): Promise<void> {
   try {
-    const dlqUrl = await createQueue('wager-transactions-dlq.fifo', {
+    const inputName = process.env.SQS_INPUT_QUEUE_NAME ?? 'wager-transactions.fifo';
+    const dlqName = process.env.SQS_DLQ_QUEUE_NAME ?? 'wager-transactions-dlq.fifo';
+    const eventsName = process.env.EVENTS_QUEUE_NAME ?? 'wager-events.fifo';
+    const dlqUrl = await createQueue(dlqName, {
       FifoQueue: 'true',
       MessageRetentionPeriod: '1209600',
     });
@@ -41,7 +44,7 @@ async function main(): Promise<void> {
       throw new Error('SQS did not return the dead-letter queue ARN');
     }
 
-    await createQueue('wager-transactions.fifo', {
+    await createQueue(inputName, {
       FifoQueue: 'true',
       VisibilityTimeout: '60',
       RedrivePolicy: JSON.stringify({
@@ -49,7 +52,7 @@ async function main(): Promise<void> {
         maxReceiveCount: 5,
       }),
     });
-    await createQueue('wager-events.fifo', { FifoQueue: 'true' });
+    await createQueue(eventsName, { FifoQueue: 'true' });
     process.stdout.write('SQS queues are ready\n');
   } finally {
     client.destroy();
