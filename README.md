@@ -61,6 +61,23 @@ docker compose down
 
 Para desenvolvimento fora do container, copie `.env.example` para `.env`, execute `bun install --frozen-lockfile` e carregue as variáveis antes de `bun run dev`. O lockfile Bun é versionado. O MiniStack foi escolhido porque a imagem atual do LocalStack exige um token de licença para iniciar; o desafio aceita ambos os emuladores.
 
+## Demonstração curta para a apresentação
+
+Após `docker compose up --build -d`, execute os cenários abaixo. Cada teste cria recursos descartáveis no PostgreSQL/MiniStack e os remove ao terminar:
+
+```sh
+docker compose exec -T app bun test src/infrastructure/http/wager-http.integration.test.ts \
+  -t 'two BETs of 80 against 100 leave one debit and balance 20'
+docker compose exec -T app bun test src/infrastructure/http/wager-http.integration.test.ts \
+  -t '50 parallel replays create one transaction and no extra ledger'
+docker compose exec -T app bun test src/infrastructure/processes/three-instances.integration.test.ts \
+  -t 'serialize competing bets against one wallet'
+docker compose exec -T app bun test src/infrastructure/workers/sqs-wager-consumer.integration.test.ts \
+  -t 'a killed worker after commit and before ack redelivers without a second debit'
+```
+
+Os resultados esperados são, nessa ordem: duas apostas de R$ 80 sobre R$ 100 deixam saldo de R$ 20 e um débito; 50 envios iguais produzem uma transação; três processos disputam a mesma wallet sem saldo negativo; e uma mensagem reenviada após a morte do worker não repete o débito. O [diagrama e as decisões de arquitetura](ARCHITECTURE.md#escopo-e-execução) mostram onde entram o lock da wallet, a inbox e a outbox. Para demonstrar volume, execute `docker compose exec -T app bun run test:load` e compare com o [resultado de referência](LOAD_TEST.md).
+
 ## Documentação e limites
 
 As decisões, a taxonomia de falhas e as limitações estão em [ARCHITECTURE.md](ARCHITECTURE.md). A comparação com a spec aprovada está em [.spec/distributed-wagering/drift.md](.spec/distributed-wagering/drift.md); os achados e as correções verificadas estão em [CODE_REVIEW.md](CODE_REVIEW.md) e [SECURITY_REVIEW.md](SECURITY_REVIEW.md). Os três desvios financeiros da revisão completa foram corrigidos. **A API não autentica provedores ou titulares nesta demonstração e não deve receber tráfego público ou dados reais.**
