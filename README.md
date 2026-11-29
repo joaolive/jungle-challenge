@@ -1,6 +1,6 @@
 # Jungle Wagering Processor
 
-Implementação incremental do [desafio](desafio.md). A [spec aprovada](.spec/distributed-wagering/spec.md) define os contratos e invariantes; o [plano](PLANO.md) divide a entrega em commits verificáveis.
+Serviço distribuído para processar apostas com saldo e ledger consistentes, idempotência e recuperação após falhas.
 
 ## Estado atual
 
