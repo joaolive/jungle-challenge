@@ -246,6 +246,33 @@ describe('financial schema migration', () => {
     }
   });
 
+  test('preserves terminal transactions without ledger against deletion', async () => {
+    const lossId = randomUUID();
+    const rejectedId = randomUUID();
+    const lossKey = randomUUID();
+    const rejectedKey = randomUUID();
+    await db.query(`INSERT INTO ${table('wager_transactions')}
+      (id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+       player_id, wallet_id, round_id, game_id, kind, amount_cents, currency,
+       status, failure_code, result_balance_cents, processed_at)
+      VALUES
+        ($1, 'provider-1', $2, $3, $5, $6, $7, 'round-1', 'game-1',
+         'LOSS', 0, 'BRL', 'PROCESSED', null, 10000, now()),
+        ($4, 'provider-1', $8, $9, $5, $6, $7, 'round-1', 'game-1',
+         'BET', 20000, 'BRL', 'REJECTED', 'INSUFFICIENT_FUNDS', 10000, now())`,
+    [lossId, randomUUID(), lossKey, rejectedId, 'a'.repeat(64),
+      fundedPlayerId, fundedWalletId, randomUUID(), rejectedKey]);
+
+    for (const id of [lossId, rejectedId]) {
+      await expect(db.query(`DELETE FROM ${table('wager_transactions')} WHERE id = $1`, [id]))
+        .rejects.toMatchObject({ code: '23514' });
+    }
+    const rows = await db.query<{ id: string }>(`
+      SELECT id FROM ${table('wager_transactions')}
+      WHERE idempotency_key IN ($1, $2)`, [lossKey, rejectedKey]);
+    expect(rows.rows.map((row) => row.id).sort()).toEqual([lossId, rejectedId].sort());
+  });
+
   test('rejects a processed WIN without its ledger entry', async () => {
     await db.query('BEGIN');
     await db.query(`INSERT INTO ${table('wager_transactions')}
