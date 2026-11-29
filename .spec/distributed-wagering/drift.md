@@ -43,5 +43,7 @@ Base: `.spec/distributed-wagering/spec.md` (`STATUS: APPROVED`), `.spec/invarian
 | §1.2/§2.6: cursor não salta lançamentos | `Date` eliminava microssegundos do timestamp usado na paginação. | O adaptador preserva o timestamp UTC com seis casas; integração prova paginação correta para dois lançamentos no mesmo milissegundo. |
 | §2.6: readiness com timeout curto | O probe PostgreSQL podia permanecer pendente indefinidamente. | `/health/ready` limita a espera a dois segundos e responde `503`; teste injeta probe pendurado. |
 | §2.5: filas configuradas | Scripts de setup e checagem usavam nomes fixos diferentes da configuração dos workers. | Scripts e Compose propagam as mesmas variáveis; teste MiniStack valida filas customizadas e redrive. |
+| §4: 50 envios simultâneos da mesma `BET` | A carga anterior enviava 50 replays com concorrência 24; o teste HTTP de 50 requisições simultâneas usava `LOSS`. | A integração HTTP agora dispara 50 `BET` em `Promise.all` e verifica uma transação, um débito, saldo e reconciliação no PostgreSQL real. |
+| §2.6: correlação dos logs SQS | O consumidor gerava um `correlationId` para o caso de uso, mas não o registrava nos logs do recebimento. | O mesmo ID acompanha o processamento, as falhas, o envio à DLQ e o heartbeat; os logs continuam sem payload financeiro. |
 
 Os contadores históricos dependem da retenção da outbox; uma política futura de arquivamento precisará preservar os totais. A ausência de identidade foi aceita para a demonstração local e impede uso público ou com dados reais, conforme `SECURITY_REVIEW.md`.

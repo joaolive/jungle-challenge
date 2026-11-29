@@ -15,7 +15,7 @@ O cenário padrão usa 10 requisições de aquecimento, seguidas de três fases 
 |---|---|---|
 | Wallet disputada | 300 `BET` distintas de R$ 1,00, concorrência 24, uma wallet | Serialização no mesmo saldo. |
 | Wallets distribuídas | 300 `BET` distintas, concorrência 24, 24 wallets | Progresso com menor disputa por linha. |
-| Replay idempotente | 50 envios paralelos da mesma `BET` e chave | Deduplicação entre três processos. |
+| Replay idempotente | 50 envios da mesma `BET` e chave, concorrência 24 | Deduplicação entre três processos. |
 
 Cada requisição é enviada a um dos três processos em rotação. A criação das wallets, migrations e aquecimento ficam fora da medição. A latência mede o tempo de `fetch` até o corpo JSON completo; throughput é o número de requisições concluídas dividido pela duração da fase. p50/p95/p99 usam o elemento de posição `ceil(n × percentil)` das latências ordenadas. As fases são rajadas limitadas por concorrência, sem tempo de espera artificial entre requisições.
 

@@ -166,6 +166,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
     this.inFlight.set(receiptHandle, { queueUrl: inputUrl });
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let parsed: ParsedWagerMessage | undefined;
+    const correlationId = randomUUID();
     const startedAt = performance.now();
     try {
       parsed = parseEnvelope(message.Body);
@@ -179,6 +180,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         })).then(() => undefined).catch((error: unknown) => {
           process.stderr.write(JSON.stringify({
             level: 'error', component: 'sqs_visibility_heartbeat',
+            correlationId,
             messageId: message.MessageId,
             errorName: error instanceof Error ? error.name : 'UnknownError',
           }) + '\n');
@@ -190,12 +192,12 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       this.inFlight.get(receiptHandle)!.heartbeat = heartbeat;
       const result = await this.processWager.execute({
         payload: parsed.payload, idempotencyKey: parsed.idempotencyKey,
-        correlationId: randomUUID(),
+        correlationId,
         delivery: { consumerName: 'wager-transactions', messageId: parsed.messageId },
       });
       if (result.idempotentReplay) this.metrics.duplicate('sqs');
       this.logger.info('sqs_wager_consumer', 'processed', {
-        messageId: parsed.messageId,
+        correlationId, messageId: parsed.messageId,
         providerId: parsed.payload.providerId,
         walletId: parsed.payload.walletId,
         transactionId: result.transactionId,
@@ -217,7 +219,9 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         await this.sendToDlq(message);
         this.metrics.dlqMessage();
         this.logger.warnEvent('sqs_wager_consumer', 'sent_to_dlq', {
-          messageId: parsed?.messageId ?? message.MessageId,
+          correlationId, messageId: parsed?.messageId ?? message.MessageId,
+          providerId: parsed?.payload.providerId,
+          walletId: parsed?.payload.walletId,
           errorName: error instanceof Error ? error.name : 'UnknownError',
         });
         await this.ack(inputUrl, message.ReceiptHandle);
@@ -227,7 +231,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
       this.metrics.sqsRetry();
       this.metrics.lockConflict(error);
       this.logger.errorEvent('sqs_wager_consumer', 'retry_scheduled', {
-        messageId: parsed?.messageId ?? message.MessageId,
+        correlationId, messageId: parsed?.messageId ?? message.MessageId,
         providerId: parsed?.payload.providerId,
         walletId: parsed?.payload.walletId,
         errorName: error instanceof Error ? error.name : 'UnknownError',
