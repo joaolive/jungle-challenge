@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
 import { RetryPendingReference } from '../../application/retry-pending-reference';
 import { InboxMessageConflictError, ProcessWager } from '../../application/process-wager';
+import { FinancialRepository } from '../../application/financial-repository';
 import { WalletNotFoundError } from '../../application/get-wallet';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
@@ -252,6 +253,31 @@ describe('wager HTTP API', () => {
       expect(count.rows[0]?.count).toBe('1');
     } finally {
       await db.end();
+    }
+  });
+
+  test('replays when the external lookup sees a commit after the key lookup', async () => {
+    const externalId = `replay-race-${randomUUID()}`;
+    const key = `key-${externalId}`;
+    const payload = { ...wager(externalId, '0.00'), kind: 'LOSS' };
+    const original = await submit(payload, key);
+    expect(original.status).toBe(201);
+    const originalBody = await original.json() as { transactionId: string };
+
+    const repository = app.get(FinancialRepository);
+    const wagerByKey = repository.wagerByKey;
+    repository.wagerByKey = async (em, idempotencyKey) => {
+      if (idempotencyKey === key) return null;
+      return wagerByKey.call(repository, em, idempotencyKey);
+    };
+    try {
+      const replay = await submit(payload, key);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({
+        transactionId: originalBody.transactionId, idempotentReplay: true,
+      });
+    } finally {
+      repository.wagerByKey = wagerByKey;
     }
   });
 

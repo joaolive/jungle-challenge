@@ -159,8 +159,15 @@ export class ProcessWager {
       }
       return result(byKey, true);
     }
-    if (await this.repository.wagerByExternal(em, input.payload.providerId,
-      input.payload.externalTransactionId)) {
+    const byExternal = await this.repository.wagerByExternal(em, input.payload.providerId,
+      input.payload.externalTransactionId);
+    if (byExternal) {
+      if (byExternal.state.idempotencyKey === input.idempotencyKey) {
+        if (byExternal.state.payloadHash !== hash) {
+          throw new IdempotencyConflictError('Idempotency key has a different payload');
+        }
+        return result(byExternal, true);
+      }
       throw new ExternalTransactionConflictError('External transaction ID already exists');
     }
     return null;
