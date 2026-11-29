@@ -226,6 +226,16 @@ describe('financial schema migration', () => {
     }
   });
 
+  test('prevents truncating the ledger and discarding its audit history', async () => {
+    await db.query('BEGIN');
+    try {
+      await expect(db.query(`TRUNCATE ${table('wallet_ledger_entries')}`))
+        .rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await db.query('ROLLBACK');
+    }
+  });
+
   test('keeps terminal transaction identity and result immutable', async () => {
     await db.query('BEGIN');
     try {
