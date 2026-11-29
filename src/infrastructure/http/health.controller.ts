@@ -28,10 +28,17 @@ export class HealthController implements OnModuleDestroy {
 
   @Get('ready')
   async ready(): Promise<{ status: 'ready' }> {
+    let databaseTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const em = this.orm.em.fork();
-      await Promise.all([
+      const databaseCheck = Promise.race([
         em.getConnection().execute('select 1', [], 'get'),
+        new Promise<never>((_, reject) => {
+          databaseTimeout = setTimeout(() => reject(new Error('PostgreSQL probe timed out')), 2_000);
+        }),
+      ]);
+      await Promise.all([
+        databaseCheck,
         ...this.queueNames.map(async (QueueName) => {
           const abortSignal = AbortSignal.timeout(2_000);
           const queue = await this.sqs.send(new GetQueueUrlCommand({ QueueName }), { abortSignal });
@@ -48,6 +55,8 @@ export class HealthController implements OnModuleDestroy {
         message: 'PostgreSQL or SQS is unavailable',
         correlationId: randomUUID(),
       });
+    } finally {
+      if (databaseTimeout) clearTimeout(databaseTimeout);
     }
   }
 

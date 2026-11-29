@@ -339,6 +339,26 @@ describe('wallet HTTP API', () => {
     expect(await ready.json()).toEqual({ status: 'ready' });
   });
 
+  test('readiness times out when the PostgreSQL probe hangs', async () => {
+    const connection = app.get(MikroORM).em.getConnection() as unknown as {
+      execute: (...args: unknown[]) => Promise<unknown>;
+    };
+    const originalExecute = connection.execute;
+    connection.execute = (...args) => args[0] === 'select 1'
+      ? new Promise<never>(() => undefined)
+      : originalExecute.apply(connection, args);
+    try {
+      const started = performance.now();
+      const response = await fetch(`${apiUrl}/health/ready`, {
+        signal: AbortSignal.timeout(3_000),
+      });
+      expect(response.status).toBe(503);
+      expect(performance.now() - started).toBeLessThan(2_800);
+    } finally {
+      connection.execute = originalExecute;
+    }
+  });
+
   test('reports not ready when SQS is unreachable while liveness remains available', async () => {
     const originalEndpoint = process.env.SQS_ENDPOINT;
     process.env.SQS_ENDPOINT = 'http://127.0.0.1:1';
