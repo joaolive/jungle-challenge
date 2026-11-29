@@ -22,7 +22,9 @@ interface Cursor { walletId: string; createdAt: string; id: string }
 
 function decodeCursor(encoded: string, walletId: string): Cursor {
   try {
-    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error('Malformed cursor');
+    if (encoded.length > 512 || !/^[A-Za-z0-9_-]+$/.test(encoded)) {
+      throw new Error('Malformed cursor');
+    }
     const decoded = Buffer.from(encoded, 'base64url');
     if (decoded.toString('base64url') !== encoded) throw new Error('Malformed cursor');
     const value = JSON.parse(decoded.toString('utf8')) as unknown;

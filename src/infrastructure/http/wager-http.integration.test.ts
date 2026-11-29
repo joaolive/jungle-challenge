@@ -235,6 +235,9 @@ describe('wager HTTP API', () => {
       submit(payload, 'parallel-key')));
     const bodies = await Promise.all(responses.map(async (response) =>
       response.json() as Promise<{ transactionId: string; idempotentReplay: boolean }>));
+    expect(responses.flatMap((response, index) =>
+      response.status === 200 || response.status === 201 ? []
+        : [{ status: response.status, body: bodies[index] }])).toEqual([]);
 
     expect(responses.filter((response) => response.status === 201)).toHaveLength(1);
     expect(responses.filter((response) => response.status === 200)).toHaveLength(49);

@@ -74,6 +74,20 @@ afterAll(async () => {
 });
 
 describe('wallet HTTP API', () => {
+  test('returns a generic contract error for malformed JSON', async () => {
+    const response = await fetch(`${apiUrl}/wallets`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: '{"playerId":invalid}',
+    });
+    const body = await response.json() as {
+      code?: string; message?: string; correlationId?: string;
+    };
+    expect(response.status).toBe(400);
+    expect(body.code).toBe('INVALID_PAYLOAD');
+    expect(typeof body.correlationId).toBe('string');
+    expect(body.message).not.toContain('invalid');
+  });
+
   test('returns the contract error for a raw JSON body above 64 KiB', async () => {
     const response = await fetch(`${apiUrl}/wallets`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -239,6 +253,15 @@ describe('wallet HTTP API', () => {
     expect(body.nextCursor).toBeNull();
     expect(invalid.status).toBe(400);
     expect((await invalid.json() as { code: string }).code).toBe('INVALID_CURSOR');
+  });
+
+  test('rejects an oversized ledger cursor even when its JSON fields are valid', async () => {
+    const cursor = Buffer.from(JSON.stringify({
+      walletId: fundedWalletId, createdAt: new Date().toISOString(), id: randomUUID(),
+    }) + ' '.repeat(400)).toString('base64url');
+    const response = await fetch(`${apiUrl}/wallets/${fundedWalletId}/ledger?cursor=${cursor}`);
+    expect(response.status).toBe(400);
+    expect((await response.json() as { code: string }).code).toBe('INVALID_CURSOR');
   });
 
   test('pages ledger entries without duplicates and binds cursor to the wallet', async () => {
