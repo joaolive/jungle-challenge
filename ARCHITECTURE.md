@@ -26,7 +26,7 @@ flowchart LR
 - A idempotência usa chave única e SHA-256 do payload financeiro canônico. Replay devolve o estado e o saldo guardados na transação original. Reutilizar a chave com outro payload ou o ID externo com outra chave gera conflito.
 - `REFUND` e `ROLLBACK` exigem referência processada da mesma operação, provider, player, wallet, moeda e rodada. O valor da reversão é o valor referenciado. Um índice parcial impede duas reversões diretas processadas da mesma referência.
 
-As migrations acrescentam checks de formato/estado, índices únicos, triggers de imutabilidade e triggers diferidas que verificam wallet, ledger e transação ao fim do commit. O endpoint de reconciliação oferece uma verificação independente do total do histórico.
+As migrations acrescentam checks de formato/estado, índices únicos, triggers de imutabilidade e triggers diferidas que verificam wallet, ledger e transação ao fim do commit. A migration 008 também valida cada novo lançamento contra tipo, status, moeda, direção, valor e saldo da transação, e recusa um histórico que já viole esse contrato. O endpoint de reconciliação oferece uma verificação independente do total do histórico.
 
 ## Fluxo de escrita
 
@@ -38,7 +38,7 @@ As migrations acrescentam checks de formato/estado, índices únicos, triggers d
 
 `BET` debita. `WIN` credita seu próprio valor, inclusive quando referencia uma `BET` de outro valor. `LOSS` apenas registra um resultado. `REFUND` credita uma `BET` processada. `ROLLBACK` aplica a direção inversa de uma `BET`, `WIN` ou `REFUND`. Falta de saldo e limite de `bigint` tornam a operação `REJECTED` sem lançamento.
 
-Referência inexistente ou ainda pendente deixa a transação em `PENDING_REFERENCE`. O worker procura IDs vencidos, obtém o lock da wallet antes da linha da transação, revalida o estado e tenta novamente. O backoff começa em 5 segundos e chega a 5 minutos; o prazo da primeira tentativa é 24 horas. O fim do prazo ou uma referência rejeitada gera uma rejeição persistida e auditável.
+Referência inexistente ou ainda pendente deixa a transação em `PENDING_REFERENCE`. O worker procura IDs vencidos, obtém o lock da wallet antes da linha da transação, revalida o estado e tenta novamente. O backoff começa em 5 segundos e chega a 5 minutos; o prazo da primeira tentativa é 24 horas. Após o prazo, a operação é rejeitada se a referência ainda não tiver sido processada ou se tiver sido processada tarde. Uma referência processada antes do prazo continua válida mesmo que o worker acorde depois. Uma referência rejeitada gera rejeição persistida e auditável.
 
 ## SQS, inbox e outbox
 
@@ -75,8 +75,7 @@ A suíte usa bancos descartáveis e filas SQS de teste. Ela cobre constraints e 
 ## Limitações e próximas decisões
 
 - **Identidade:** não existe IdP ativo nesta demonstração. Rotas de wallet, transações e métricas estão abertas; não exponha a aplicação à internet ou a dados reais. Uma integração OIDC precisa validar assinatura, issuer, audience e expiração e vincular o claim do provider ao `providerId` do corpo antes de aceitar comandos ou consultas.
-- **Integridade no schema:** a revisão completa encontrou duas lacunas para escritas SQL diretas em commits separados: ledger posterior ligado a `LOSS` e `OPENING` tardia na versão 2. A API não usa esses caminhos, mas a garantia de banco descrita na spec ainda exige correção. Ver [CODE_REVIEW.md](CODE_REVIEW.md).
-- **Prazo de referência:** se a referência for processada antes do prazo e o worker só reavaliar depois, a operação dependente pode expirar indevidamente. Ver [CODE_REVIEW.md](CODE_REVIEW.md).
+- **Migração de dados antigos:** a migration 008 falha se encontrar ledger que não corresponda à transação. É preciso corrigir esses dados antes de aplicá-la a um banco preexistente. Ver [CODE_REVIEW.md](CODE_REVIEW.md).
 - **Falha no commit após perda de conexão:** o cliente pode não saber se a transação foi confirmada. Deve consultar o ID externo ou reenviar a mesma chave e payload; a idempotência devolve o resultado persistido quando o commit ocorreu.
 - **Contrato HTTP:** o bootstrap limita o corpo JSON bruto a 64 KiB e responde `400 INVALID_PAYLOAD` com `correlationId` quando o limite é excedido. A operação de aposta também valida o objeto serializado.
 - **Migração da ordem da outbox:** eventos anteriores à coluna `position` são numerados por `occurred_at` e ID. Se dois eventos antigos tiverem exatamente o mesmo horário, essa ordem histórica pode diferir da ordem original de inserção. Eventos novos recebem sequência na inserção.

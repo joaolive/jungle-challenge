@@ -1,8 +1,8 @@
 # Revisão de segurança
 
-**Veredito: NO-GO para exposição pública ou dados reais.** O desafio aceita a ausência de IdP nesta entrega de dois dias; esta configuração serve apenas para demonstração local. O Compose vincula as portas a `127.0.0.1`, mas isso não substitui autenticação e autorização. Auditoria completa dos blocos A–G da skill `seguranca`, após a suíte de 130 testes passar.
+**Veredito: NO-GO para exposição pública ou dados reais.** O desafio aceita a ausência de IdP nesta entrega de dois dias; esta configuração serve apenas para demonstração local. O Compose vincula as portas a `127.0.0.1`, mas isso não substitui autenticação e autorização. Auditoria completa dos blocos A–G da skill `seguranca`; os dois achados de validação foram corrigidos após a revisão.
 
-## Achados confirmados
+## Achados da revisão e estado atual
 
 ### [SEC-12] Guard permissivo nas rotas de domínio — Crítica — confirmado
 
@@ -44,21 +44,21 @@
 - **Correção:** exigir TLS em proxy confiável, acrescentar cabeçalhos de segurança e manter a API em rede privada até a integração de identidade.
 - **Prova:** inspeção do bootstrap e do Compose e resposta HTTP local. A porta do Compose está limitada a `127.0.0.1` no perfil entregue.
 
-### [SEC-06] Cursor do ledger sem comprimento máximo — Baixa — confirmado
+### [SEC-06] Cursor do ledger sem comprimento máximo — Baixa — corrigido
 
 - **Onde:** `src/application/list-ledger.ts:23`.
 - **Evidência:** o cursor passa por regex, `Buffer.from` e `JSON.parse` sem limite explícito de caracteres. O servidor limita indiretamente o tamanho da linha HTTP.
 - **Exploração:** requisições com cursor muito longo consomem CPU e memória até o limite imposto pelo servidor, mesmo sendo inválidas.
-- **Correção:** rejeitar o cursor acima do tamanho máximo esperado antes de decodificá-lo.
-- **Prova:** inspeção de `decodeCursor`; não foi necessário executar carga destrutiva.
+- **Correção:** `decodeCursor` rejeita cursores acima de 512 caracteres antes da regex, decodificação e análise JSON.
+- **Prova:** teste HTTP envia um cursor maior que o limite com campos JSON válidos e recebe `400 INVALID_CURSOR`.
 
-### [SEC-10] JSON malformado recebe detalhe do parser — Baixa — confirmado
+### [SEC-10] JSON malformado recebia detalhe do parser — Baixa — corrigido
 
 - **Onde:** `src/infrastructure/http/configure-http.ts:9`.
 - **Evidência:** o middleware normaliza apenas `entity.too.large`. `POST /wallets` com `{"playerId":invalid}` retornou `400` com `JSON Parse error: Unexpected identifier "invalid"`, sem `code` ou `correlationId`.
 - **Exploração:** a resposta revela detalhe da análise do corpo enviado e quebra o formato de erro documentado; não houve exposição de stack ou SQL.
-- **Correção:** mapear falha de parse para `400 INVALID_PAYLOAD` genérico com `correlationId`.
-- **Prova:** requisição HTTP local ao container.
+- **Correção:** `configureHttp` mapeia `entity.parse.failed` para `400 INVALID_PAYLOAD`, mensagem genérica e `correlationId`.
+- **Prova:** teste HTTP envia JSON malformado e verifica o envelope e a ausência do detalhe do parser.
 
 ## Matriz Go/No-Go do checklist
 
@@ -71,11 +71,11 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-03 segredo no navegador | N/A | Não há frontend. |
 | SEC-04 superfície | ❌ | Rotas financeiras e `/metrics` não têm autorização; ver SEC-12/32. |
 | SEC-05 dependências | ✅ | `bun audit` consultou 142 pacotes em 28/11/2026 e retornou `No vulnerabilities found`. Auditoria pontual, sem gate de CI. |
-| SEC-06 limite de entrada | ❌ | Corpo HTTP/SQS limitado; cursor do ledger não tem máximo explícito. Ver achado. |
+| SEC-06 limite de entrada | ✅ | Corpo HTTP/SQS limitado; cursor do ledger rejeitado acima de 512 caracteres antes da decodificação. |
 | SEC-07 upload | N/A | Não há upload. |
 | SEC-08 mídia externa | N/A | Não há mídia. |
 | SEC-09 injeção/XSS | ✅ | SQL usa parâmetros; não há HTML ou comando shell construído a partir da API. |
-| SEC-10 erros | ❌ | JSON malformado recebe detalhe do parser e não segue o envelope de erro. Ver achado. |
+| SEC-10 erros | ✅ | JSON malformado recebe `400 INVALID_PAYLOAD` genérico com `correlationId`. |
 | SEC-11 enumeração de login | N/A | Não há login. |
 | SEC-12 autenticação | ❌ | Guard permissivo; ver achado. |
 | SEC-13 IDOR | ❌ | Consultas por ID sem principal; ver achado. |
@@ -87,7 +87,7 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 | SEC-19 casos limite | ✅ | Testes cobrem zero, negativos, overflow, saldo insuficiente e referências inválidas. |
 | SEC-20 segurança por padrão | ❌ | Usuário PostgreSQL do runtime é superusuário; também faltam identidade e TLS. |
 | SEC-21 separação | ✅ | Domínio, aplicação e infraestrutura separados; acesso SQL fica no repositório PostgreSQL. |
-| SEC-22 integração | ❌ | 130 testes passaram em PostgreSQL/MiniStack descartáveis, mas falta cenário entre contas até haver autenticação; ver SEC-13. |
+| SEC-22 integração | ❌ | 137 testes passaram em PostgreSQL/MiniStack descartáveis, mas falta cenário entre contas até haver autenticação; ver SEC-13. |
 | SEC-23 CORS | ✅ | CORS com credenciais não é habilitado. |
 | SEC-24 sessão/CSRF | N/A | Não há cookies ou sessão. |
 | SEC-25 JWT | N/A | Não há JWT. |
@@ -103,4 +103,4 @@ Legenda: ✅ verificado; ❌ proteção ausente; ⚠️ não verificado por comp
 
 ## Escopo e testes
 
-A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. `docker compose exec -T app bun test` terminou com **130 pass, 0 fail**, `bun run typecheck` passou e `bun audit` não encontrou advisory nos 142 pacotes auditados. O [teste de carga](LOAD_TEST.md) executou três processos e verificou 650 requisições medidas sem erro, além da reconciliação e da drenagem da outbox. A suíte comprova concorrência, idempotência, redelivery, limite de entrada e reconciliação; não houve pentest de infraestrutura externa, teste de carga sustentada ou verificação de proxy de produção. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.
+A revisão cobriu o repositório e o histórico Git disponível. Testes dinâmicos foram executados apenas em PostgreSQL/MiniStack locais, com bancos e filas de teste descartáveis. `docker compose exec -T app bun test` terminou com **137 pass, 0 fail** em quatro execuções consecutivas, `bun run typecheck` passou e `bun audit` não encontrou advisory nos 142 pacotes auditados. O [teste de carga](LOAD_TEST.md) executou três processos e verificou 650 requisições medidas sem erro, além da reconciliação e da drenagem da outbox. A suíte comprova concorrência, idempotência, redelivery, limite de entrada e reconciliação; não houve pentest de infraestrutura externa, teste de carga sustentada ou verificação de proxy de produção. Credenciais `jungle`/`test` no Compose são apenas do perfil local e não devem ser reutilizadas em outro ambiente.

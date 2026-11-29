@@ -63,4 +63,4 @@ Para desenvolvimento fora do container, copie `.env.example` para `.env`, execut
 
 ## Documentação e limites
 
-As decisões, a taxonomia de falhas e as limitações estão em [ARCHITECTURE.md](ARCHITECTURE.md). A comparação com a spec aprovada está em [.spec/distributed-wagering/drift.md](.spec/distributed-wagering/drift.md); os achados estão em [CODE_REVIEW.md](CODE_REVIEW.md) e [SECURITY_REVIEW.md](SECURITY_REVIEW.md). A revisão completa encontrou três desvios financeiros ainda abertos. **A API não autentica provedores ou titulares nesta demonstração e não deve receber tráfego público ou dados reais.**
+As decisões, a taxonomia de falhas e as limitações estão em [ARCHITECTURE.md](ARCHITECTURE.md). A comparação com a spec aprovada está em [.spec/distributed-wagering/drift.md](.spec/distributed-wagering/drift.md); os achados e as correções verificadas estão em [CODE_REVIEW.md](CODE_REVIEW.md) e [SECURITY_REVIEW.md](SECURITY_REVIEW.md). Os três desvios financeiros da revisão completa foram corrigidos. **A API não autentica provedores ou titulares nesta demonstração e não deve receber tráfego público ou dados reais.**
