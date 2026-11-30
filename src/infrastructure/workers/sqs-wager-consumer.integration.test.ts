@@ -394,7 +394,7 @@ describe('SQS wager consumer with MiniStack', () => {
     const body = await response.text();
     expect(response.status).toBe(200);
     expect(body).toMatch(/jungle_duplicate_messages_total\{source="sqs"\} [1-9][0-9]*/);
-    expect(body).toContain('jungle_dlq_messages_total 3');
+    expect(body).toContain('jungle_dlq_manual_sends_total 3');
     expect(body).toContain('jungle_wager_processing_seconds_count');
     expect(body).not.toContain('broken-json');
     expect(body).not.toContain(walletId);
@@ -434,6 +434,10 @@ describe('SQS wager consumer with MiniStack', () => {
         if (!moved) await Bun.sleep(50);
       }
       expect(moved).toBe(true);
+      const metricsResponse = await fetch(`${apiUrl}/metrics`);
+      const metricsBody = await metricsResponse.text();
+      expect(metricsResponse.status).toBe(200);
+      expect(Number(metricsBody.match(/^jungle_dlq_depth (\d+)$/m)?.[1])).toBeGreaterThan(0);
       const row = await db.query<{ count: string }>(
         'select count(*)::text from inbox_messages where message_id = $1', [messageId]);
       expect(row.rows[0]?.count).toBe('0');

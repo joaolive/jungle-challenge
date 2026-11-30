@@ -7,7 +7,7 @@ const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
 export class MetricsRegistry {
   private readonly duplicates: Record<Source, number> = { http: 0, sqs: 0 };
   private sqsRetries = 0;
-  private dlqMessages = 0;
+  private dlqManualSends = 0;
   private lockConflicts = 0;
   private reconciliationMismatches = 0;
   private durationCount = 0;
@@ -16,7 +16,7 @@ export class MetricsRegistry {
 
   duplicate(source: Source): void { this.duplicates[source] += 1; }
   sqsRetry(): void { this.sqsRetries += 1; }
-  dlqMessage(): void { this.dlqMessages += 1; }
+  dlqManualSend(): void { this.dlqManualSends += 1; }
   reconciliationMismatch(): void { this.reconciliationMismatches += 1; }
 
   lockConflict(error: unknown): void {
@@ -42,8 +42,8 @@ export class MetricsRegistry {
       `jungle_duplicate_messages_total{source="sqs"} ${this.duplicates.sqs}`,
       '# TYPE jungle_sqs_retries_total counter',
       `jungle_sqs_retries_total ${this.sqsRetries}`,
-      '# TYPE jungle_dlq_messages_total counter',
-      `jungle_dlq_messages_total ${this.dlqMessages}`,
+      '# TYPE jungle_dlq_manual_sends_total counter',
+      `jungle_dlq_manual_sends_total ${this.dlqManualSends}`,
       '# TYPE jungle_lock_conflicts_total counter',
       `jungle_lock_conflicts_total ${this.lockConflicts}`,
       '# TYPE jungle_reconciliation_mismatch_total counter',

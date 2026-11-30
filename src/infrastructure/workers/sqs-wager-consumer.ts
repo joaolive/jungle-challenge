@@ -217,7 +217,7 @@ export class SqsWagerConsumer implements OnApplicationShutdown {
         || error instanceof ExternalTransactionConflictError
         || error instanceof InvalidWagerTransactionError) {
         await this.sendToDlq(message);
-        this.metrics.dlqMessage();
+        this.metrics.dlqManualSend();
         this.logger.warnEvent('sqs_wager_consumer', 'sent_to_dlq', {
           correlationId, messageId: parsed?.messageId ?? message.MessageId,
           providerId: parsed?.payload.providerId,

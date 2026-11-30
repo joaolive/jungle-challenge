@@ -23,6 +23,7 @@ import { ProviderIdentityGuard } from './infrastructure/http/provider-identity.g
 import { FinancialRepository } from './application/financial-repository';
 import { PostgresFinancialRepository } from './infrastructure/persistence/postgres-financial-repository';
 import { TransactionMetrics } from './application/transaction-metrics';
+import { SqsQueueMonitor } from './infrastructure/observability/sqs-queue-monitor';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -36,7 +37,7 @@ import { TransactionMetrics } from './application/transaction-metrics';
   providers: [OpenWallet, GetWallet, ReconcileWallet, ListLedger, ProcessWager,
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
     OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller,
-    MetricsRegistry, StructuredLogger, ProviderIdentityGuard,
+    MetricsRegistry, StructuredLogger, SqsQueueMonitor, ProviderIdentityGuard,
     { provide: TransactionMetrics, useExisting: MetricsRegistry },
     { provide: FinancialRepository, useClass: PostgresFinancialRepository }],
 })
