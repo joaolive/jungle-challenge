@@ -22,13 +22,23 @@ export class RetryPendingReference {
       try {
         if (await this.retryOne(item.id, item.walletId)) handled += 1;
       } catch (error) {
-        await this.repository.deferFailedReference(this.orm.em.fork(), item.id);
+        let rescheduleError: unknown;
+        try {
+          await this.repository.deferFailedReference(this.orm.em.fork(), item.id);
+        } catch (failure) {
+          rescheduleError = failure;
+        }
         if (process.env.LOG_ENABLED !== '0') {
           process.stderr.write(JSON.stringify({
             timestamp: new Date().toISOString(), level: 'error',
-            component: 'pending_reference_worker', event: 'item_retry_scheduled',
+            component: 'pending_reference_worker',
+            event: rescheduleError === undefined ? 'item_retry_scheduled' : 'item_reschedule_failed',
             transactionId: item.id, walletId: item.walletId,
             errorName: error instanceof Error ? error.name : 'UnknownError',
+            ...(rescheduleError === undefined ? {} : {
+              rescheduleErrorName: rescheduleError instanceof Error
+                ? rescheduleError.name : 'UnknownError',
+            }),
           }) + '\n');
         }
       }

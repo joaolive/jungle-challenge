@@ -1,5 +1,5 @@
 import { MikroORM } from '@mikro-orm/core';
-import { Controller, Get, Header, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, Header, Inject } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { MetricsRegistry } from '../observability/metrics-registry';
 import { SqsQueueMonitor } from '../observability/sqs-queue-monitor';
@@ -22,14 +22,11 @@ export class MetricsController {
   @Get('metrics')
   @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
   async metrics(): Promise<string> {
-    let dlqDepth: number;
+    let dlqDepth: number | undefined;
     try {
       dlqDepth = await this.queueMonitor.depth(this.dlqName);
     } catch {
-      throw new ServiceUnavailableException({
-        code: 'DEPENDENCY_UNAVAILABLE', message: 'SQS is temporarily unavailable',
-        correlationId: randomUUID(),
-      });
+      // Keep database and local metrics available while SQS is down.
     }
     const connection = this.orm.em.fork().getConnection();
     let statuses: StatusRow[];
@@ -80,8 +77,12 @@ export class MetricsController {
       `jungle_pending_reference_retries ${aggregate.pending_retries}`,
       '# TYPE jungle_outbox_lag_seconds gauge',
       `jungle_outbox_lag_seconds ${aggregate.outbox_lag_seconds}`,
-      '# TYPE jungle_dlq_depth gauge',
-      `jungle_dlq_depth ${dlqDepth}`,
+      '# TYPE jungle_dlq_probe_success gauge',
+      `jungle_dlq_probe_success ${dlqDepth === undefined ? 0 : 1}`,
+      ...(dlqDepth === undefined ? [] : [
+        '# TYPE jungle_dlq_depth gauge',
+        `jungle_dlq_depth ${dlqDepth}`,
+      ]),
       ...this.registry.lines(),
     ];
     return `${lines.join('\n')}\n`;

@@ -551,6 +551,29 @@ describe('wager HTTP API', () => {
         expect(row.retry_count).toBe(2);
         expect(row.next_attempt_at.getTime()).toBeGreaterThan(Date.now());
       }
+      await db.query(`update wager_transactions
+        set next_attempt_at = case when id = $1 then now() - interval '2 seconds'
+          else now() - interval '1 second' end,
+          retry_count = retry_count + 1
+        where id in ($1, $2)`, [firstId, secondId]);
+      const deferFailedReference = repository.deferFailedReference.bind(repository);
+      repository.deferFailedReference = (em, id) => id === firstId
+        ? Promise.reject(new Error('injected reschedule failure'))
+        : deferFailedReference(em, id);
+      try {
+        expect(await app.get(RetryPendingReference).runDueOnce()).toBeGreaterThanOrEqual(1);
+        const continued = await db.query<{ id: string; retry_count: number;
+          next_attempt_at: Date }>(`select id, retry_count, next_attempt_at
+          from wager_transactions where id in ($1, $2)`, [firstId, secondId]);
+        const failed = continued.rows.find((row) => row.id === firstId);
+        const successful = continued.rows.find((row) => row.id === secondId);
+        expect(failed?.retry_count).toBe(3);
+        expect(failed?.next_attempt_at.getTime()).toBeLessThan(Date.now());
+        expect(successful?.retry_count).toBe(4);
+        expect(successful?.next_attempt_at.getTime()).toBeGreaterThan(Date.now());
+      } finally {
+        repository.deferFailedReference = deferFailedReference;
+      }
     } finally {
       repository.wagerById = wagerById;
       await db.query(`update wager_transactions

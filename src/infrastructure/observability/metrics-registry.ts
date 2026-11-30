@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { isRetryableTransactionError } from '../../application/database-errors';
 
 type Source = 'http' | 'sqs';
 const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5];
@@ -20,10 +21,7 @@ export class MetricsRegistry {
   reconciliationMismatch(): void { this.reconciliationMismatches += 1; }
 
   lockConflict(error: unknown): void {
-    const code = this.errorCode(error);
-    if (code === '55P03' || code === '40P01' || code === '40001') {
-      this.lockConflicts += 1;
-    }
+    if (isRetryableTransactionError(error)) this.lockConflicts += 1;
   }
 
   duration(seconds: number): void {
@@ -55,12 +53,5 @@ export class MetricsRegistry {
       `jungle_wager_processing_seconds_sum ${this.durationSum}`,
       `jungle_wager_processing_seconds_count ${this.durationCount}`,
     ];
-  }
-
-  private errorCode(error: unknown): string | undefined {
-    if (error === null || typeof error !== 'object') return undefined;
-    const candidate = error as { code?: unknown; cause?: unknown };
-    if (typeof candidate.code === 'string') return candidate.code;
-    return candidate.cause === error ? undefined : this.errorCode(candidate.cause);
   }
 }

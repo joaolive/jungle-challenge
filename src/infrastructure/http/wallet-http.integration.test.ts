@@ -443,7 +443,8 @@ describe('wallet HTTP API', () => {
 
       expect(live.status).toBe(200);
       expect(ready.status).toBe(503);
-      expect(metrics.status).toBe(503);
+      expect(metrics.status).toBe(200);
+      expect(await metrics.text()).toContain('jungle_dlq_probe_success 0');
       expect((await ready.json() as { code: string }).code).toBe('DEPENDENCY_UNAVAILABLE');
     } finally {
       if (unavailableApp) await unavailableApp.close();
