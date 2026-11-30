@@ -234,7 +234,7 @@ describe('wallet HTTP API', () => {
       storedBalance: { amount: '100.00', currency: 'BRL' },
       calculatedBalance: { amount: '100.00', currency: 'BRL' },
       difference: { amount: '0.00', currency: 'BRL' },
-      consistent: true, entryCount: 1,
+      walletId: fundedWalletId, consistent: true, checkedEntries: 1,
     });
   });
 
@@ -373,7 +373,7 @@ describe('wallet HTTP API', () => {
       calculatedBalance: { amount: '101.00', currency: 'BRL' },
       difference: { amount: '-1.01', currency: 'BRL' },
       consistent: false,
-      entryCount: 2,
+      walletId: fundedWalletId, checkedEntries: 2,
     });
     const metrics = await fetch(`${apiUrl}/metrics`);
     expect(await metrics.text()).toContain('jungle_reconciliation_mismatch_total 1');

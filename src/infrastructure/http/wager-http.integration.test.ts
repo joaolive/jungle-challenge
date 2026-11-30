@@ -303,7 +303,9 @@ describe('wager HTTP API', () => {
       method: 'POST',
     });
     expect(reconciled.status).toBe(200);
-    expect(await reconciled.json()).toMatchObject({ consistent: true, entryCount: 2 });
+    expect(await reconciled.json()).toMatchObject({
+      walletId: replayWalletId, consistent: true, checkedEntries: 2,
+    });
   });
 
   test('replays when the external lookup sees a commit after the key lookup', async () => {

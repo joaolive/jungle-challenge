@@ -5,11 +5,12 @@ import { WalletNotFoundError } from './get-wallet';
 import { FinancialRepository } from './financial-repository';
 
 export interface ReconciliationView {
+  walletId: string;
   storedBalance: MoneyProps;
   calculatedBalance: MoneyProps;
   difference: MoneyProps;
   consistent: boolean;
-  entryCount: number;
+  checkedEntries: number;
 }
 
 @Injectable()
@@ -28,11 +29,12 @@ export class ReconcileWallet {
       const total = await this.repository.ledgerTotal(transaction, id);
       const calculated = Money.fromCents(total.calculatedCents, wallet.balance.currency);
       return {
+        walletId: id,
         storedBalance: wallet.balance.toJSON(),
         calculatedBalance: calculated.toJSON(),
         difference: wallet.balance.subtract(calculated).toJSON(),
         consistent: wallet.balance.equals(calculated),
-        entryCount: total.entryCount,
+        checkedEntries: total.entryCount,
       };
     });
   }
