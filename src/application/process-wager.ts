@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { EntityManager, MikroORM, UniqueConstraintViolationException } from '@mikro-orm/core';
 import { randomUUID } from 'node:crypto';
 import { Money, MoneyProps } from '../domain/money';
@@ -12,6 +12,7 @@ import { WalletBalanceChanged, WagerTransactionPendingReference,
 import { WalletNotFoundError } from './get-wallet';
 import { isRetryableTransactionError } from './database-errors';
 import { FinancialRepository } from './financial-repository';
+import { TransactionMetrics } from './transaction-metrics';
 
 export class IdempotencyConflictError extends Error {}
 export class ExternalTransactionConflictError extends Error {}
@@ -48,6 +49,7 @@ export class ProcessWager {
   constructor(
     @Inject(MikroORM) private readonly orm: MikroORM,
     @Inject(FinancialRepository) private readonly repository: FinancialRepository,
+    @Optional() @Inject(TransactionMetrics) private readonly metrics?: TransactionMetrics,
   ) {}
 
   async execute(input: ProcessWagerInput, retryAttempt = 0): Promise<ProcessWagerResult> {
@@ -129,6 +131,7 @@ export class ProcessWager {
         }
       }
       if (isRetryableTransactionError(error) && retryAttempt < 2) {
+        this.metrics?.lockConflict(error);
         const jitterMs = 10 + Math.floor(Math.random() * 20) * (retryAttempt + 1);
         await new Promise((resolve) => setTimeout(resolve, jitterMs));
         return this.execute(input, retryAttempt + 1);

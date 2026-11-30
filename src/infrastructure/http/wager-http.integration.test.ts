@@ -9,6 +9,7 @@ import { RetryPendingReference } from '../../application/retry-pending-reference
 import { InboxMessageConflictError, ProcessWager } from '../../application/process-wager';
 import { FinancialRepository } from '../../application/financial-repository';
 import { WalletNotFoundError } from '../../application/get-wallet';
+import { MetricsRegistry } from '../observability/metrics-registry';
 
 const baseUrl = new URL(process.env.TEST_DATABASE_URL
   ?? 'postgresql://jungle:jungle@localhost:5432/jungle');
@@ -383,6 +384,10 @@ describe('wager HTTP API', () => {
   });
 
   test('retries the whole transaction after a PostgreSQL deadlock error', async () => {
+    const metrics = app.get(MetricsRegistry);
+    const conflictCount = () => Number(metrics.lines().find((line) =>
+      line.startsWith('jungle_lock_conflicts_total '))?.split(' ')[1]);
+    const beforeConflicts = conflictCount();
     const player = randomUUID();
     const opening = await fetch(`${apiUrl}/wallets`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -416,6 +421,7 @@ describe('wager HTTP API', () => {
       expect(await response.json()).toMatchObject({
         status: 'PROCESSED', balance: { amount: '20.00' },
       });
+      expect(conflictCount()).toBe(beforeConflicts + 1);
       const count = await db.query<{ count: string }>(`
         select count(*)::text from wallet_ledger_entries where wallet_id = $1`,
       [targetWalletId]);

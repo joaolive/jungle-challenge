@@ -22,6 +22,7 @@ import { StructuredLogger } from './infrastructure/observability/structured-logg
 import { ProviderIdentityGuard } from './infrastructure/http/provider-identity.guard';
 import { FinancialRepository } from './application/financial-repository';
 import { PostgresFinancialRepository } from './infrastructure/persistence/postgres-financial-repository';
+import { TransactionMetrics } from './application/transaction-metrics';
 
 @Module({
   imports: [MikroOrmModule.forRootAsync({
@@ -36,6 +37,7 @@ import { PostgresFinancialRepository } from './infrastructure/persistence/postgr
     GetWagerTransaction, RetryPendingReference, PendingReferencePoller,
     OutboxPublisher, OutboxPoller, SqsWagerConsumer, SqsWagerPoller,
     MetricsRegistry, StructuredLogger, ProviderIdentityGuard,
+    { provide: TransactionMetrics, useExisting: MetricsRegistry },
     { provide: FinancialRepository, useClass: PostgresFinancialRepository }],
 })
 export class AppModule {}
