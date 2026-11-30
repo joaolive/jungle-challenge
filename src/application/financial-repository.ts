@@ -16,6 +16,7 @@ export abstract class FinancialRepository {
   abstract wagerByKey(em: EntityManager, idempotencyKey: string): Promise<WagerTransaction | null>;
   abstract hasProcessedReversal(em: EntityManager, referenceId: string): Promise<boolean>;
   abstract dueReferences(em: EntityManager): Promise<DueReference[]>;
+  abstract deferFailedReference(em: EntityManager, id: string): Promise<void>;
   abstract ledgerPage(em: EntityManager, walletId: string, limit: number,
     cursor: LedgerCursorPosition | null): Promise<WalletLedgerEntry[]>;
   abstract ledgerTotal(em: EntityManager, walletId: string): Promise<LedgerTotal>;

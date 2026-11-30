@@ -509,6 +509,51 @@ describe('wager HTTP API', () => {
     });
   });
 
+  test('defers a failed pending item and continues the rest of the batch', async () => {
+    const suffix = randomUUID();
+    const first = await submit({
+      ...wager(`pending-error-${suffix}`, '1.00'), kind: 'REFUND',
+      referenceExternalTransactionId: `missing-error-${suffix}`,
+    }, `pending-error-key-${suffix}`);
+    const second = await submit({
+      ...wager(`pending-next-${suffix}`, '1.00'), kind: 'REFUND',
+      referenceExternalTransactionId: `missing-next-${suffix}`,
+    }, `pending-next-key-${suffix}`);
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    const firstId = (await first.json() as { transactionId: string }).transactionId;
+    const secondId = (await second.json() as { transactionId: string }).transactionId;
+    const db = new Client({ connectionString: testUrl.toString() });
+    await db.connect();
+    const repository = app.get(FinancialRepository);
+    const wagerById = repository.wagerById.bind(repository);
+    try {
+      await db.query(`update wager_transactions
+        set next_attempt_at = case when id = $1 then now() - interval '2 seconds'
+          else now() - interval '1 second' end,
+          retry_count = retry_count + 1
+        where id in ($1, $2)`, [firstId, secondId]);
+      repository.wagerById = (em, id, lock) => id === firstId
+        ? Promise.reject(new Error('injected item failure')) : wagerById(em, id, lock);
+      expect(await app.get(RetryPendingReference).runDueOnce()).toBeGreaterThanOrEqual(1);
+      const rows = await db.query<{ id: string; status: string; retry_count: number;
+        next_attempt_at: Date }>(`select id, status, retry_count, next_attempt_at
+        from wager_transactions where id in ($1, $2)`, [firstId, secondId]);
+      expect(rows.rows).toHaveLength(2);
+      for (const row of rows.rows) {
+        expect(row.status).toBe('PENDING_REFERENCE');
+        expect(row.retry_count).toBe(2);
+        expect(row.next_attempt_at.getTime()).toBeGreaterThan(Date.now());
+      }
+    } finally {
+      repository.wagerById = wagerById;
+      await db.query(`update wager_transactions
+        set next_attempt_at = now() + interval '1 day', retry_count = retry_count + 1
+        where id in ($1, $2) and status = 'PENDING_REFERENCE'`, [firstId, secondId]);
+      await db.end();
+    }
+  });
+
   test('expires a reference that never arrived', async () => {
     const pending = await submit({
       ...wager('refund-expired'), kind: 'REFUND',

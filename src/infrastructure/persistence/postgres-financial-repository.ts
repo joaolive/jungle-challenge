@@ -151,6 +151,14 @@ export class PostgresFinancialRepository extends FinancialRepository {
     return rows.map((row) => ({ id: row.id, walletId: row.wallet_id }));
   }
 
+  async deferFailedReference(em: EntityManager, id: string): Promise<void> {
+    await this.run(em, `update wager_transactions
+      set next_attempt_at = now()
+        + least(5 * (1 << least(retry_count, 6)), 300) * interval '1 second',
+        retry_count = retry_count + 1
+      where id = ? and status = 'PENDING_REFERENCE'`, [id]);
+  }
+
   async ledgerPage(em: EntityManager, walletId: string, limit: number,
     cursor: LedgerCursorPosition | null): Promise<WalletLedgerEntry[]> {
     const rows = await this.query<LedgerRow>(em, `select *,

@@ -39,6 +39,7 @@ As migrations acrescentam checks de formato/estado, índices únicos, triggers d
 `BET` debita. `WIN` credita seu próprio valor, inclusive quando referencia uma `BET` de outro valor. `LOSS` apenas registra um resultado. `REFUND` credita uma `BET` processada. `ROLLBACK` aplica a direção inversa de uma `BET`, `WIN` ou `REFUND`. Falta de saldo e limite de `bigint` tornam a operação `REJECTED` sem lançamento.
 
 Referência inexistente ou ainda pendente deixa a transação em `PENDING_REFERENCE`. O worker procura IDs vencidos, obtém o lock da wallet antes da linha da transação, revalida o estado e tenta novamente. O backoff começa em 5 segundos e chega a 5 minutos; o prazo da primeira tentativa é 24 horas. Após o prazo, a operação é rejeitada se a referência ainda não tiver sido processada ou se tiver sido processada tarde. Uma referência processada antes do prazo continua válida mesmo que o worker acorde depois. Uma referência rejeitada gera rejeição persistida e auditável.
+Se um item falhar durante o reprocessamento, o worker o reagenda com backoff e continua os demais itens do lote. A falha é registrada com IDs da transação e da wallet, sem payload financeiro.
 
 ## SQS, inbox e outbox
 

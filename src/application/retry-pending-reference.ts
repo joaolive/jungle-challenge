@@ -19,7 +19,19 @@ export class RetryPendingReference {
     const due = await this.repository.dueReferences(em);
     let handled = 0;
     for (const item of due) {
-      if (await this.retryOne(item.id, item.walletId)) handled += 1;
+      try {
+        if (await this.retryOne(item.id, item.walletId)) handled += 1;
+      } catch (error) {
+        await this.repository.deferFailedReference(this.orm.em.fork(), item.id);
+        if (process.env.LOG_ENABLED !== '0') {
+          process.stderr.write(JSON.stringify({
+            timestamp: new Date().toISOString(), level: 'error',
+            component: 'pending_reference_worker', event: 'item_retry_scheduled',
+            transactionId: item.id, walletId: item.walletId,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          }) + '\n');
+        }
+      }
     }
     return handled;
   }
