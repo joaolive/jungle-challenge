@@ -28,12 +28,12 @@ docker compose down
 | `POST /wallets` | Criar wallet; saldo inicial positivo gera `OPENING` e crédito no ledger. |
 | `GET /wallets/:id` | Consultar saldo e versão. |
 | `GET /wallets/:id/ledger?limit=50&cursor=...` | Consultar lançamentos com paginação. |
-| `POST /wallets/:id/reconciliation` | Comparar saldo armazenado com a soma do ledger. |
+| `POST /wallets/:id/reconciliation` | Comparar saldo e ledger; retorna `walletId`, saldos, diferença, `consistent` e `checkedEntries`. |
 | `POST /wagering/transactions` | Processar `BET`, `WIN`, `LOSS`, `REFUND` ou `ROLLBACK`. |
 | `GET /wagering/transactions/:id` | Consultar uma transação pelo ID interno. |
 | `GET /providers/:providerId/wagering/transactions/:externalId` | Consultar uma transação pelo ID do provedor. |
 | `GET /health/live`, `GET /health/ready` | Verificar processo e dependências. |
-| `GET /metrics` | Consultar métricas no formato Prometheus. |
+| `GET /metrics` | Consultar métricas Prometheus, incluindo conflitos de lock e profundidade da DLQ. |
 
 Valores monetários entram e saem como strings decimais de duas casas. Esta configuração aceita `BRL`.
 
@@ -62,7 +62,7 @@ A aposta retorna `PROCESSED` e saldo de `20.00 BRL`. Repetir o mesmo comando dev
 
 O consumidor lê `wager-transactions.fifo` e executa o mesmo caso de uso da API. Inbox, transação, saldo, ledger e outbox são gravados no mesmo commit. A mensagem de entrada só recebe ack depois do commit; falhas transitórias são reenviadas e mensagens inválidas vão para `wager-transactions-dlq.fifo`.
 
-O publicador envia eventos confirmados da outbox para `wager-events.fifo`. Eventos podem ser publicados novamente após uma falha; consumidores devem deduplicar pelo `eventId`. Referências recebidas fora de ordem ficam pendentes e são reavaliadas com backoff por até 24 horas.
+O publicador envia eventos confirmados da outbox para `wager-events.fifo`. Eventos podem ser publicados novamente após uma falha; consumidores devem deduplicar pelo `eventId`. Referências recebidas fora de ordem ficam pendentes e são reavaliadas com backoff por até 24 horas. Uma falha em um item é reagendada sem interromper os demais do lote.
 
 Os nomes das filas podem ser definidos antes de subir o Compose com `SQS_INPUT_QUEUE_NAME`, `SQS_DLQ_QUEUE_NAME` e `EVENTS_QUEUE_NAME`. Para executar a aplicação fora do container, use [.env.example](.env.example), `bun install --frozen-lockfile` e `bun run dev`.
 
@@ -76,7 +76,7 @@ docker compose exec -T app bun run test:load
 docker compose exec -T app bun audit
 ```
 
-Os testes de integração usam PostgreSQL e MiniStack em containers, com bancos e filas descartáveis. `test:properties` gera sequências reproduzíveis de operações concorrentes e confere saldo, ledger e idempotência. O [teste de carga](LOAD_TEST.md) executa três processos, inclui entrada HTTP e SQS e registra throughput, latência, erros, conflitos, lag da outbox e reconciliação. Para diagnóstico em execução, use `/health/live`, `/health/ready`, `/metrics` e `docker compose logs app`.
+Os testes de integração usam PostgreSQL e MiniStack em containers, com bancos e filas descartáveis. `test:properties` usa uma semente fixa para os dados gerados e confere saldo, ledger e idempotência sob concorrência; a ordem efetiva das operações pode variar. O [teste de carga](LOAD_TEST.md) executa três processos, inclui entrada HTTP e SQS e registra throughput, latência, erros, conflitos, lag da outbox e reconciliação. Para diagnóstico em execução, use `/health/live`, `/health/ready`, `/metrics` e `docker compose logs app`. A métrica `jungle_dlq_depth` inclui o redrive nativo; se a consulta ao SQS falhar, `jungle_dlq_probe_success` vale `0` e as demais métricas continuam disponíveis.
 
 ## Limitação de acesso
 
