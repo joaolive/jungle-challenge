@@ -409,6 +409,24 @@ describe('wallet HTTP API', () => {
     }
   });
 
+  test('metrics returns a transient error when PostgreSQL is unavailable', async () => {
+    const connection = app.get(MikroORM).em.getConnection() as unknown as {
+      execute: (...args: unknown[]) => Promise<unknown>;
+    };
+    const originalExecute = connection.execute;
+    connection.execute = (...args) => typeof args[0] === 'string'
+      && args[0].includes('from wager_transactions group by status')
+      ? Promise.reject(Object.assign(new Error('database unavailable'), { code: '08006' }))
+      : originalExecute.apply(connection, args);
+    try {
+      const response = await fetch(`${apiUrl}/metrics`);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: 'DEPENDENCY_UNAVAILABLE' });
+    } finally {
+      connection.execute = originalExecute;
+    }
+  });
+
   test('reports not ready when SQS is unreachable while liveness remains available', async () => {
     const originalEndpoint = process.env.SQS_ENDPOINT;
     process.env.SQS_ENDPOINT = 'http://127.0.0.1:1';
@@ -421,9 +439,11 @@ describe('wallet HTTP API', () => {
       const root = `http://127.0.0.1:${address.port}`;
       const live = await fetch(`${root}/health/live`);
       const ready = await fetch(`${root}/health/ready`);
+      const metrics = await fetch(`${root}/metrics`, { signal: AbortSignal.timeout(3_000) });
 
       expect(live.status).toBe(200);
       expect(ready.status).toBe(503);
+      expect(metrics.status).toBe(503);
       expect((await ready.json() as { code: string }).code).toBe('DEPENDENCY_UNAVAILABLE');
     } finally {
       if (unavailableApp) await unavailableApp.close();

@@ -21,12 +21,13 @@ export class SqsQueueMonitor implements OnModuleDestroy {
   }
 
   async depth(name: string): Promise<number> {
-    const queueUrl = await this.url(name);
+    const abortSignal = AbortSignal.timeout(2_000);
+    const queueUrl = await this.url(name, abortSignal);
     const names = ['ApproximateNumberOfMessages',
       'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'] as const;
     const response = await this.sqs.send(new GetQueueAttributesCommand({
       QueueUrl: queueUrl, AttributeNames: [...names],
-    }));
+    }), { abortSignal });
     return names.reduce((total, key) => {
       const value = Number(response.Attributes?.[key]);
       if (!Number.isSafeInteger(value) || value < 0) {
