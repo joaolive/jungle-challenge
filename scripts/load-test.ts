@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { Migrator } from '@mikro-orm/migrations';
 import { MikroORM } from '@mikro-orm/postgresql';
-import { CreateQueueCommand, DeleteQueueCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { CreateQueueCommand, DeleteQueueCommand, GetQueueAttributesCommand,
+  SendMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { Client } from 'pg';
 
 type Child = ReturnType<typeof Bun.spawn>;
@@ -49,7 +50,7 @@ async function freePort(): Promise<number> {
 }
 
 async function startProcess(port: number, databaseUrl: string,
-  eventQueueName: string): Promise<Child> {
+  eventQueueName: string, inputQueues?: { inputName: string; dlqName: string }): Promise<Child> {
   const child = Bun.spawn([process.execPath, 'src/main.ts'], {
     cwd: process.cwd(),
     env: {
@@ -57,7 +58,13 @@ async function startProcess(port: number, databaseUrl: string,
       PORT: String(port), DATABASE_URL: databaseUrl,
       EVENTS_QUEUE_NAME: eventQueueName,
       OUTBOX_PUBLISHER_ENABLED: '1', OUTBOX_PUBLISHER_POLL_MS: '50',
-      SQS_CONSUMER_ENABLED: '0', PENDING_WORKER_ENABLED: '0', LOG_ENABLED: '0',
+      SQS_CONSUMER_ENABLED: inputQueues ? '1' : '0',
+      SQS_CONSUMER_POLL_MS: '50',
+      ...(inputQueues ? {
+        SQS_INPUT_QUEUE_NAME: inputQueues.inputName,
+        SQS_DLQ_QUEUE_NAME: inputQueues.dlqName,
+      } : {}),
+      PENDING_WORKER_ENABLED: '0', LOG_ENABLED: '0',
     },
     stdout: 'ignore', stderr: 'ignore',
   });
@@ -183,6 +190,183 @@ async function waitForOutbox(db: Client, timeoutMs: number): Promise<void> {
   throw new Error(`Outbox still has ${(await outboxState(db)).pending} unpublished events`);
 }
 
+async function queueDepth(sqs: SQSClient, queueUrl: string): Promise<number> {
+  const attributes = ['ApproximateNumberOfMessages',
+    'ApproximateNumberOfMessagesNotVisible', 'ApproximateNumberOfMessagesDelayed'] as const;
+  const response = await sqs.send(new GetQueueAttributesCommand({
+    QueueUrl: queueUrl,
+    AttributeNames: [...attributes],
+  }));
+  return attributes.reduce((total, name) => {
+    const value = Number(response.Attributes?.[name]);
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`SQS did not return a valid ${name} queue attribute`);
+    }
+    return total + value;
+  }, 0);
+}
+
+async function readMetricCounts(ports: number[], name: string): Promise<number[]> {
+  return Promise.all(ports.map(async (port) => {
+    const response = await fetch(`http://127.0.0.1:${port}/metrics`);
+    if (!response.ok) throw new Error(`Metrics endpoint returned ${response.status}`);
+    const metrics = await response.text();
+    const line = metrics.split('\n').find((candidate) => candidate.startsWith(`${name} `));
+    const value = Number(line?.slice(name.length + 1));
+    if (!line || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`Metrics endpoint did not return a valid ${name}`);
+    }
+    return value;
+  }));
+}
+
+async function readMetric(ports: number[], name: string): Promise<number> {
+  return (await readMetricCounts(ports, name)).reduce((total, count) => total + count, 0);
+}
+
+interface SqsPhaseResult {
+  messages: number;
+  uniqueTransactions: number;
+  duplicateMessagesSent: number;
+  duplicateReplaysObserved: number;
+  consumerProcessingCounts: number[];
+  consumerRetriesObserved: number;
+  wallets: number;
+  enqueueSeconds: number;
+  durationSeconds: number;
+  throughputMessagesPerSecond: number;
+  processingLatencyMs: { p50: number; p95: number; p99: number; max: number };
+  sendErrors: number;
+  dlqMessages: number;
+  reconciled: boolean;
+}
+
+async function runSqsPhase(
+  sqs: SQSClient, db: Client, inputUrl: string, dlqUrl: string,
+  wallets: Wallet[], ports: number[], messages: number, concurrency: number, runId: string,
+): Promise<SqsPhaseResult> {
+  const uniqueCount = Math.max(1, Math.floor(messages * 0.95));
+  const operations = Array.from({ length: uniqueCount }, (_, index) => {
+    const wallet = wallets[index % wallets.length]!;
+    const externalId = `sqs-load-${runId}-${index}`;
+    return {
+      wallet,
+      externalId,
+      envelope: {
+        messageId: `message-${runId}-${index}`,
+        type: 'WagerTransactionRequested',
+        occurredAt: new Date().toISOString(),
+        data: {
+          providerId: 'load-test', externalTransactionId: externalId,
+          idempotencyKey: `load-test:${externalId}`,
+          playerId: wallet.playerId, walletId: wallet.id,
+          roundId: 'load-sqs-round', gameId: 'load-game', kind: 'BET',
+          money: { amount: '1.00', currency: 'BRL' },
+        },
+      },
+    };
+  });
+  const firstSentAt = new Map<string, number>();
+  const errorSamples: string[] = [];
+  let errors = 0;
+  let next = 0;
+  const started = performance.now();
+  await Promise.all(Array.from({ length: Math.min(messages, concurrency) }, async () => {
+    while (next < messages) {
+      const index = next++;
+      const operation = operations[index % uniqueCount]!;
+      if (!firstSentAt.has(operation.externalId)) {
+        firstSentAt.set(operation.externalId, Date.now());
+      }
+      try {
+        await sqs.send(new SendMessageCommand({
+          QueueUrl: inputUrl,
+          MessageBody: JSON.stringify(operation.envelope),
+          MessageGroupId: operation.wallet.id,
+          // A deduplicação do broker não deve esconder as redeliveries testadas aqui.
+          MessageDeduplicationId: randomUUID(),
+        }));
+      } catch (error) {
+        errors += 1;
+        if (errorSamples.length < 5) {
+          errorSamples.push(`message ${index}: ${error instanceof Error ? error.name : 'unknown error'}`);
+        }
+      }
+    }
+  }));
+  const enqueueSeconds = (performance.now() - started) / 1000;
+  if (errors) throw new Error(`SQS enqueue failed: ${errorSamples.join(', ')}`);
+
+  const deadline = Date.now() + Math.max(60_000, messages * 1_000);
+  const observedAt = new Map<string, number>();
+  let settled = false;
+  while (Date.now() < deadline) {
+    const rows = await db.query<{ external_transaction_id: string; status: string }>(`
+      select external_transaction_id, status
+      from wager_transactions where external_transaction_id like $1`, [`sqs-load-${runId}-%`]);
+    const seenAt = Date.now();
+    for (const row of rows.rows) {
+      if (row.status === 'PROCESSED' && !observedAt.has(row.external_transaction_id)) {
+        observedAt.set(row.external_transaction_id, seenAt);
+      }
+    }
+    if (observedAt.size === uniqueCount && rows.rows.length === uniqueCount
+      && rows.rows.every((row) => row.status === 'PROCESSED')
+      && await queueDepth(sqs, inputUrl) === 0) {
+      settled = true;
+      break;
+    }
+    await Bun.sleep(100);
+  }
+  if (!settled) throw new Error('SQS input load did not drain before the deadline');
+  const durationSeconds = (performance.now() - started) / 1000;
+
+  const latencies = [...observedAt].map(([externalId, seenAt]) =>
+    seenAt - firstSentAt.get(externalId)!).sort((a, b) => a - b);
+  const inbox = await db.query<{ count: number }>(`
+    select count(*)::int as count from inbox_messages
+    where message_id like $1`, [`message-${runId}-%`]);
+  const walletRows = await db.query<{
+    id: string; balance: string; ledger: string; entries: number;
+  }>(`select w.id::text, w.balance_cents::text as balance,
+      coalesce(sum(case when l.direction = 'CREDIT' then l.amount_cents::numeric
+        else -l.amount_cents::numeric end), 0)::text as ledger,
+      count(l.id)::int as entries
+    from wallets w left join wallet_ledger_entries l on l.wallet_id = w.id
+    where w.id = ANY($1::uuid[]) group by w.id`, [wallets.map((wallet) => wallet.id)]);
+  const reconciled = walletRows.rows.length === wallets.length
+    && walletRows.rows.every((row) => {
+      const index = wallets.findIndex((wallet) => wallet.id === row.id);
+      const count = Math.floor(uniqueCount / wallets.length)
+        + (index < uniqueCount % wallets.length ? 1 : 0);
+      return index >= 0 && row.balance === row.ledger
+        && row.balance === (1_000_000n - BigInt(count) * 100n).toString()
+        && row.entries === count + 1;
+    });
+  const dlqMessages = await queueDepth(sqs, dlqUrl);
+  const duplicateReplaysObserved = await readMetric(ports,
+    'jungle_duplicate_messages_total{source="sqs"}');
+  const consumerProcessingCounts = await readMetricCounts(ports,
+    'jungle_wager_processing_seconds_count');
+  const consumerRetriesObserved = await readMetric(ports, 'jungle_sqs_retries_total');
+  return {
+    messages, uniqueTransactions: observedAt.size,
+    duplicateMessagesSent: messages - uniqueCount, duplicateReplaysObserved,
+    consumerProcessingCounts, consumerRetriesObserved,
+    wallets: wallets.length,
+    enqueueSeconds: Math.round(enqueueSeconds * 100) / 100,
+    durationSeconds: Math.round(durationSeconds * 100) / 100,
+    throughputMessagesPerSecond: Math.round(messages / durationSeconds * 100) / 100,
+    processingLatencyMs: {
+      p50: percentile(latencies, 0.5), p95: percentile(latencies, 0.95),
+      p99: percentile(latencies, 0.99), max: percentile(latencies, 1),
+    },
+    sendErrors: errors, dlqMessages,
+    reconciled: reconciled && inbox.rows[0]?.count === uniqueCount
+      && duplicateReplaysObserved === messages - uniqueCount,
+  };
+}
+
 async function main(): Promise<void> {
   const base = process.env.TEST_DATABASE_URL;
   if (!base) throw new Error('TEST_DATABASE_URL is required for an isolated local load test');
@@ -198,6 +382,8 @@ async function main(): Promise<void> {
   const concurrency = boundedInteger('LOAD_CONCURRENCY', 24, 1, 64);
   const walletCount = boundedInteger('LOAD_WALLETS', 24, 2, 64);
   const replayCount = boundedInteger('LOAD_REPLAYS', 50, 2, 200);
+  const sqsMessages = boundedInteger('LOAD_SQS_MESSAGES', 120, 20, 2000);
+  const sqsConcurrency = boundedInteger('LOAD_SQS_CONCURRENCY', 16, 1, 64);
   const runId = randomUUID();
   const databaseName = `load_${runId.replaceAll('-', '')}`;
   const adminUrl = new URL(baseUrl);
@@ -205,6 +391,8 @@ async function main(): Promise<void> {
   const testUrl = new URL(baseUrl);
   testUrl.pathname = `/${databaseName}`;
   const eventQueueName = `load-events-${runId}.fifo`;
+  const inputQueueName = `load-wagers-${runId}.fifo`;
+  const dlqQueueName = `load-wagers-dlq-${runId}.fifo`;
   const admin = new Client({ connectionString: adminUrl.toString() });
   const sqs = new SQSClient({
     region: process.env.AWS_REGION ?? 'us-east-1', endpoint: sqsEndpoint.toString(),
@@ -215,6 +403,8 @@ async function main(): Promise<void> {
   });
   let db: Client | undefined;
   let queueUrl: string | undefined;
+  let inputQueueUrl: string | undefined;
+  let dlqQueueUrl: string | undefined;
   let databaseCreated = false;
   let failure: unknown;
   const children: Child[] = [];
@@ -272,6 +462,42 @@ async function main(): Promise<void> {
       result.status === 200 && result.replay));
     const outboxAfterLoad = await outboxState(db);
     await waitForOutbox(db, 90_000);
+    const httpLockConflicts = await readMetric(ports, 'jungle_lock_conflicts_total');
+
+    const sqsWallets = await Promise.all(Array.from({ length: walletCount }, (_, index) =>
+      openWallet(ports[index % 3]!)));
+    await waitForOutbox(db, 90_000);
+    const dlq = await sqs.send(new CreateQueueCommand({
+      QueueName: dlqQueueName, Attributes: { FifoQueue: 'true' },
+    }));
+    if (!dlq.QueueUrl) throw new Error('MiniStack did not create the DLQ');
+    dlqQueueUrl = dlq.QueueUrl;
+    const dlqAttributes = await sqs.send(new GetQueueAttributesCommand({
+      QueueUrl: dlqQueueUrl, AttributeNames: ['QueueArn'],
+    }));
+    if (!dlqAttributes.Attributes?.QueueArn) throw new Error('MiniStack did not return the DLQ ARN');
+    const input = await sqs.send(new CreateQueueCommand({
+      QueueName: inputQueueName,
+      Attributes: {
+        FifoQueue: 'true', VisibilityTimeout: '60',
+        RedrivePolicy: JSON.stringify({
+          deadLetterTargetArn: dlqAttributes.Attributes.QueueArn, maxReceiveCount: 5,
+        }),
+      },
+    }));
+    if (!input.QueueUrl) throw new Error('MiniStack did not create the input queue');
+    inputQueueUrl = input.QueueUrl;
+
+    await Promise.all(children.map(stopProcess));
+    children.length = 0;
+    for (const port of ports) {
+      children.push(await startProcess(port, testUrl.toString(), eventQueueName,
+        { inputName: inputQueueName, dlqName: dlqQueueName }));
+    }
+    const sqsInput = await runSqsPhase(sqs, db, inputQueueUrl, dlqQueueUrl,
+      sqsWallets, ports, sqsMessages, sqsConcurrency, runId);
+    const outboxAfterSqs = await outboxState(db);
+    await waitForOutbox(db, 90_000);
 
     const walletRows = await db.query<{
       id: string; balance: string; ledger: string; entries: number;
@@ -286,6 +512,9 @@ async function main(): Promise<void> {
       [warmupWallet.id, 10], [hotWallet.id, requests], [replayWallet.id, 1],
       ...wideWallets.map((wallet, index): [string, number] => [wallet.id,
         Math.floor(requests / walletCount) + (index < requests % walletCount ? 1 : 0)]),
+      ...sqsWallets.map((wallet, index): [string, number] => [wallet.id,
+        Math.floor(sqsInput.uniqueTransactions / sqsWallets.length)
+          + (index < sqsInput.uniqueTransactions % sqsWallets.length ? 1 : 0)]),
     ]);
     const reconciled = walletRows.rows.length === expectedOperations.size
       && walletRows.rows.every((row) => {
@@ -308,28 +537,30 @@ async function main(): Promise<void> {
           extract(epoch from (published_at - occurred_at))), 0)::float8 as p99_seconds,
         coalesce(max(extract(epoch from (published_at - occurred_at))), 0)::float8 as max_seconds
       from outbox_messages where published_at is not null`);
-    const lockConflicts = (await Promise.all(ports.map(async (port) => {
-      const response = await fetch(`http://127.0.0.1:${port}/metrics`);
-      const metrics = await response.text();
-      return Number(metrics.match(/^jungle_lock_conflicts_total (\d+)$/m)?.[1] ?? '0');
-    }))).reduce((sum, count) => sum + count, 0);
-    const expectedEvents = 2 * (expectedOperations.size + 10 + 2 * requests + 1);
+    const lockConflicts = httpLockConflicts
+      + await readMetric(ports, 'jungle_lock_conflicts_total');
+    const expectedEvents = 2 * (expectedOperations.size + 10 + 2 * requests + 1
+      + sqsInput.uniqueTransactions);
     const result = {
       environment: { bun: Bun.version, processes: children.length,
         postgres: '17-alpine', sqs: 'MiniStack FIFO', database: 'disposable',
         eventQueue: 'disposable' },
       configuration: { requestsPerScenario: requests, concurrency,
         distributedWallets: walletCount, parallelReplays: replayCount,
-        warmupRequests: 10, amount: 'BRL 1.00' },
-      phases: { hotWallet: hot, distributedWallets: distributed, idempotentReplay: replay },
+        warmupRequests: 10, sqsMessages, sqsConcurrency, amount: 'BRL 1.00' },
+      phases: { hotWallet: hot, distributedWallets: distributed,
+        idempotentReplay: replay, sqsInput },
       outbox: { afterHot: outboxAfterHot, afterLoad: outboxAfterLoad,
+        afterSqs: outboxAfterSqs,
         afterDrain: await outboxState(db), publication: publication.rows[0] },
       lockConflicts, walletCount: walletRows.rows.length,
       expectedEvents, reconciled,
       replayEffect: replayRows.rows[0],
     };
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    if (hot.errors || distributed.errors || replay.errors || !reconciled
+    if (hot.errors || distributed.errors || replay.errors || sqsInput.sendErrors
+      || sqsInput.consumerProcessingCounts.some((count) => count === 0)
+      || sqsInput.dlqMessages || !sqsInput.reconciled || !reconciled
       || replayRows.rows[0]?.transactions !== 1 || replayRows.rows[0]?.ledger_entries !== 1
       || publication.rows[0]?.published !== expectedEvents) {
       throw new Error('Load test detected an error or a broken financial invariant');
@@ -347,6 +578,14 @@ async function main(): Promise<void> {
     if (queueUrl) {
       await cleanup('delete events queue', () =>
         sqs.send(new DeleteQueueCommand({ QueueUrl: queueUrl })));
+    }
+    if (inputQueueUrl) {
+      await cleanup('delete input queue', () =>
+        sqs.send(new DeleteQueueCommand({ QueueUrl: inputQueueUrl })));
+    }
+    if (dlqQueueUrl) {
+      await cleanup('delete DLQ', () =>
+        sqs.send(new DeleteQueueCommand({ QueueUrl: dlqQueueUrl })));
     }
     sqs.destroy();
     const connection = db;

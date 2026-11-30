@@ -71,11 +71,12 @@ Os nomes das filas podem ser definidos antes de subir o Compose com `SQS_INPUT_Q
 ```sh
 docker compose exec -T app bun run typecheck
 docker compose exec -T app bun test
+docker compose exec -T app bun run test:properties
 docker compose exec -T app bun run test:load
 docker compose exec -T app bun audit
 ```
 
-Os testes de integração usam PostgreSQL e MiniStack em containers, com bancos e filas descartáveis. O [teste de carga](LOAD_TEST.md) executa três processos e registra throughput, latência, erros, conflitos, lag da outbox e reconciliação. Para diagnóstico em execução, use `/health/live`, `/health/ready`, `/metrics` e `docker compose logs app`.
+Os testes de integração usam PostgreSQL e MiniStack em containers, com bancos e filas descartáveis. `test:properties` gera sequências reproduzíveis de operações concorrentes e confere saldo, ledger e idempotência. O [teste de carga](LOAD_TEST.md) executa três processos, inclui entrada HTTP e SQS e registra throughput, latência, erros, conflitos, lag da outbox e reconciliação. Para diagnóstico em execução, use `/health/live`, `/health/ready`, `/metrics` e `docker compose logs app`.
 
 ## Limitação de acesso
 
